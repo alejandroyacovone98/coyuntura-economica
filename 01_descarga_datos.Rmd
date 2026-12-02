@@ -1,0 +1,498 @@
+---
+title: "Paso 1: Descarga y Actualización de Bases de Datos Económicos"
+subtitle: "Monitor de Coyuntura Nacional Argentina"
+author: "Área de Datos - Coyuntura Económica"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    highlight: tango
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = TRUE
+)
+```
+
+# 1. Configuración del Entorno y Estructura del Proyecto
+
+Este documento corresponde al **Paso 1** del flujo de trabajo en RStudio. Su objetivo es descargar y actualizar todas las series estadísticas desde **datos.gob.ar**, **INDEC**, **Yvera (Turismo)** y el **Ministerio de Economía**, almacenándolas de forma ordenada en la subcarpeta `Input/` del proyecto `Coyuntura Económica`.
+
+## 1.1 Instalación y carga de librerías
+
+```{r librerias}
+paquetes_necesarios <- c(
+  "tidyverse",
+  "lubridate",
+  "readxl",
+  "httr",
+  "fs",
+  "here",
+  "DT"
+)
+
+# Instalar automáticamente paquetes faltantes
+paquetes_faltantes <- paquetes_necesarios[!(paquetes_necesarios %in% installed.packages()[, "Package"])]
+if (length(paquetes_faltantes) > 0) {
+  install.packages(paquetes_faltantes, repos = "https://cloud.r-project.org")
+}
+
+invisible(lapply(paquetes_necesarios, library, character.only = TRUE))
+
+# Paquetes opcionales para lectura de archivos .mdb (Microsoft Access) en Windows
+if (.Platform$OS.type == "windows") {
+  for (pkg_mdb in c("RODBC", "odbc", "DBI")) {
+    if (!(pkg_mdb %in% installed.packages()[, "Package"])) {
+      try(install.packages(pkg_mdb, repos = "https://cloud.r-project.org"), silent = TRUE)
+    }
+  }
+}
+```
+
+## 1.2 Definición de rutas relativas (`Input/` y `Output/`)
+
+Se utiliza una detección automática de la raíz del proyecto para asegurar compatibilidad total al sincronizar con **GitHub** entre distintas computadoras, independientemente de si este `.Rmd` se ejecuta desde la raíz de `Coyuntura Económica` o desde una subcarpeta.
+
+```{r rutas_proyecto}
+detectar_raiz_proyecto <- function() {
+  # Si existe carpeta Input en el directorio actual, usar el directorio actual
+  if (dir.exists("Input") || grepl("Coyuntura", basename(getwd()), ignore.case = TRUE)) {
+    return(normalizePath(getwd(), winslash = "/"))
+  }
+  # Si se ejecuta desde una subcarpeta (ej. Scripts/), subir un nivel
+  if (dir.exists("../Input") || grepl("Coyuntura", basename(dirname(getwd())), ignore.case = TRUE)) {
+    return(normalizePath("..", winslash = "/"))
+  }
+  # Caso contrario, usar here::here()
+  return(normalizePath(here::here(), winslash = "/"))
+}
+
+root_dir   <- detectar_raiz_proyecto()
+input_dir  <- file.path(root_dir, "Input")
+output_dir <- file.path(root_dir, "Output")
+
+dir.create(input_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+cat("Raíz del proyecto :", root_dir, "\n")
+cat("Carpeta Input     :", input_dir, "\n")
+cat("Carpeta Output    :", output_dir, "\n")
+```
+
+## 1.3 Función robusta de descarga con reintentos y `User-Agent`
+
+Varios endpoints de `infra.datos.gob.ar` requieren un encabezado `User-Agent` explícito para evitar bloqueos `HTTP 403`. La siguiente función incorpora reintentos automáticos, manejo de certificados SSL y preservación de versiones previas si algún servidor está momentáneamente caído.
+
+```{r funcion_descarga}
+descargar_archivo <- function(url, nombre_archivo, carpeta = input_dir, reintentos = 3, esperar = 2) {
+  ruta_destino <- file.path(carpeta, nombre_archivo)
+  dominio_base <- sub("^(https?://[^/]+).*", "\\1/", url)
+  
+  ua_navegador <- "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+  
+  for (intento in seq_len(reintentos)) {
+    resultado <- tryCatch({
+      resp <- httr::GET(
+        url,
+        httr::add_headers(
+          `User-Agent`      = ua_navegador,
+          `Accept`          = "text/csv,application/csv,application/octet-stream,*/*;q=0.8",
+          `Accept-Language` = "es-AR,es;q=0.9,en;q=0.8",
+          `Referer`         = dominio_base
+        ),
+        httr::timeout(60),
+        httr::config(ssl_verifypeer = FALSE),
+        httr::write_disk(ruta_destino, overwrite = TRUE)
+      )
+      
+      status <- httr::status_code(resp)
+      if (status >= 200 && status < 300 && file.exists(ruta_destino) && file.info(ruta_destino)$size > 0) {
+        return(list(exito = TRUE, status = status, ruta = ruta_destino, mensaje = "OK"))
+      } else {
+        stop(paste("HTTP Status:", status))
+      }
+    }, error = function(e) {
+      return(list(exito = FALSE, status = NA, ruta = ruta_destino, mensaje = conditionMessage(e)))
+    })
+    
+    # Fallback con curl del sistema si httr devuelve 403
+    if (!resultado$exito && grepl("403", resultado$mensaje) && nzchar(Sys.which("curl"))) {
+      cmd_status <- system2(
+        "curl",
+        args = c(
+          "-s", "-L", "-f",
+          "-A", shQuote(ua_navegador),
+          "-e", shQuote(dominio_base),
+          "-H", shQuote("Accept: text/csv,*/*"),
+          "-o", shQuote(ruta_destino),
+          shQuote(url)
+        )
+      )
+      if (cmd_status == 0 && file.exists(ruta_destino) && file.info(ruta_destino)$size > 0) {
+        resultado <- list(exito = TRUE, status = 200, ruta = ruta_destino, mensaje = "OK (curl)")
+      }
+    }
+    
+    if (resultado$exito) {
+      message(sprintf("✓ [Intento %d] %s descargado correctamente.", intento, nombre_archivo))
+      return(tibble(
+        archivo = nombre_archivo,
+        estado = "Descargado",
+        detalle = resultado$mensaje,
+        tamano_kb = round(file.info(ruta_destino)$size / 1024, 1),
+        fecha_actualizacion = format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+      ))
+    } else {
+      message(sprintf("  ! Intento %d fallido para %s (%s)", intento, nombre_archivo, resultado$mensaje))
+      if (intento < reintentos) Sys.sleep(esperar)
+    }
+  }
+  
+  # Si fallaron todos los intentos, borrar archivo vacío si se creó y revisar respaldo previo
+  if (file.exists(ruta_destino) && file.info(ruta_destino)$size == 0) {
+    unlink(ruta_destino)
+  }
+  
+  if (file.exists(ruta_destino) && file.info(ruta_destino)$size > 0) {
+    warning(sprintf("✗ No se pudo actualizar %s. Se conserva la versión previa en Input/.", nombre_archivo))
+    return(tibble(
+      archivo = nombre_archivo,
+      estado = "Respaldo local",
+      detalle = resultado$mensaje,
+      tamano_kb = round(file.info(ruta_destino)$size / 1024, 1),
+      fecha_actualizacion = format(file.info(ruta_destino)$mtime, "%Y-%m-%d %H:%M:%S")
+    ))
+  } else {
+    warning(sprintf("✗ Error definitivo descargando %s: %s", nombre_archivo, resultado$mensaje))
+    return(tibble(
+      archivo = nombre_archivo,
+      estado = "Error",
+      detalle = resultado$mensaje,
+      tamano_kb = NA_real_,
+      fecha_actualizacion = NA_character_
+    ))
+  }
+}
+```
+
+---
+
+# 2. Catálogo de Datasets y Descarga Automatizada
+
+Se descargan las **28 bases principales** organizadas por bloque temático (Producción, Precios, Empleo y Salarios, Consumo, Sector Externo y Tasas de Interés).
+
+```{r descarga_datasets_principales}
+catalogo_urls <- list(
+  # --- BLOQUE 1: PRODUCCIÓN ---
+  "pib_trimestral_base2004.csv"  = "https://infra.datos.gob.ar/catalog/sspm/dataset/6/distribution/6.2/download/producto-interno-bruto-valores-trimestrales-base-2004.csv",
+  "emae_general_base2004.csv"    = "https://infra.datos.gob.ar/catalog/sspm/dataset/143/distribution/143.3/download/emae-valores-anuales-indice-base-2004-mensual.csv",
+  "emae_sectorial_base2004.csv"  = "https://infra.datos.gob.ar/catalog/sspm/dataset/11/distribution/11.3/download/emae-apertura-por-sectores-valores-mensuales-indice-base-2004.csv",
+  "uci_industrial_base2004.csv"  = "https://infra.datos.gob.ar/catalog/sspm/dataset/31/distribution/31.3/download/utilizacion-capacidad-instalada-industria-valores-mensuales-base-2004.csv",
+
+  # --- BLOQUE 2: PRECIOS ---
+  "ipc_general_region.csv"       = "https://infra.datos.gob.ar/catalog/sspm/dataset/145/distribution/145.3/download/indice-precios-al-consumidor-nivel-general-base-diciembre-2016-mensual.csv",
+  "ipc_rubro_region.csv"         = "https://infra.datos.gob.ar/catalog/sspm/dataset/145/distribution/145.5/download/indice-precios-al-consumidor-apertura-por-capitulos-base-diciembre-2016-mensual.csv",
+  "ipc_categorias_region.csv"    = "https://infra.datos.gob.ar/catalog/sspm/dataset/145/distribution/145.9/download/indice-precios-al-consumidor-apertura-por-categorias-base-diciembre-2016-mensual.csv",
+  "sipim_general.csv"            = "https://infra.datos.gob.ar/catalog/sspm/dataset/448/distribution/448.1/download/indice-precios-internos-al-por-mayor.csv",
+
+  # --- BLOQUE 3: EMPLEO, SALARIOS Y POBREZA ---
+  "mercado_trabajo.csv"          = "https://infra.datos.gob.ar/catalog/sspm/dataset/42/distribution/42.3/download/evolucion-principales-variables-ocupacionales-eph-continua-valores-trimestrales.csv",
+  "insumo_mano_obra.csv"         = "https://infra.datos.gob.ar/catalog/sspm/dataset/324/distribution/324.1/download/insumo-de-mano-de-obra-por-sector-de-actividad-economica-datos-trimestrales.csv",
+  "empleo_modalidad.csv"         = "https://infra.datos.gob.ar/catalog/sspm/dataset/151/distribution/151.1/download/trabajadores-registrados-modalidad-ocupacional-principal-mensual-total-pais-miles-base-2012.csv",
+  "trabajadores_privados.csv"    = "https://infra.datos.gob.ar/catalog/sspm/dataset/325/distribution/325.2/download/puestos-de-trabajo-registrados-por-sector-de-actividad-economica-en-el-sector-privado.csv",
+  "asalariados_privados.csv"     = "https://infra.datos.gob.ar/catalog/sspm/dataset/152/distribution/152.1/download/asalariados-registrados-sector-privado-segun-rama-actividad-ocupacion-mensual-base-2009.csv",
+  "tasa_asalariados.csv"         = "https://infra.datos.gob.ar/catalog/sspm/dataset/303/distribution/303.1/download/evolucion-tasas-asalarizacion-eph-continua-regiones-tamanio.csv",
+  "dotacion_empleo.xlsx"         = "https://www.indec.gob.ar/ftp/cuadros/economia/serie_dotacion_apn.xlsx",
+  "remuneracion_neta.csv"        = "https://infra.datos.gob.ar/catalog/sspm/dataset/68/distribution/68.2/download/remuneracion-neta-puestos-trabajo-por-sector-actividad-trimestral-pesos.csv",
+  "RIPTE.csv"                    = "https://infra.datos.gob.ar/catalog/sspm/dataset/158/distribution/158.1/download/remuneracion-imponible-promedio-trabajadores-estables-ripte-total-pais-pesos-serie-mensual.csv",
+  "indice_salarios.csv"          = "https://infra.datos.gob.ar/catalog/sspm/dataset/149/distribution/149.1/download/indice-salarios-periodicidad-mensual-base-octubre-2016.csv",
+  "pobreza.csv"                  = "https://infra.datos.gob.ar/catalog/sspm/dataset/64/distribution/64.2/download/poblacion-con-ingresos-por-debajo-linea-pobreza-eph-continua.csv",
+  "distribucion_funcional.csv"   = "https://infra.datos.gob.ar/catalog/sspm/dataset/53/distribution/53.1/download/distribucion-funcional-ingreso-sector-privado-pib-costo-factores-anual.csv",
+
+  # --- BLOQUE 4: CONSUMO ---
+  "ventas_supermercados.csv"     = "https://infra.datos.gob.ar/catalog/sspm/dataset/455/distribution/455.1/download/ventas-totales-supermercados-2.csv",
+  "ventas_centros_compras.csv"   = "https://infra.datos.gob.ar/catalog/sspm/dataset/458/distribution/458.1/download/ventas-totales-nacionales-centros-compras-valores-mensuales.csv",
+
+  # --- BLOQUE 5: SECTOR EXTERNO ---
+  "df_tc_nominal_data.csv"       = "https://infra.datos.gob.ar/catalog/sspm/dataset/175/distribution/175.1/download/tipos-de-cambio-historicos.csv",
+  "df_tc_real_data.csv"          = "https://infra.datos.gob.ar/catalog/sspm/dataset/116/distribution/116.4/download/indice-tipo-cambio-real-multilateral-diario-base-2015.csv",
+  "df_bp_data.csv"               = "https://infra.datos.gob.ar/catalog/sspm/dataset/160/distribution/160.2/download/estimacion-palance-pagos-mbp6-trimestral.csv",
+  "df_turismo_data.csv"          = "https://datos.yvera.gob.ar/dataset/4cbf7d4a-702a-4911-8c1e-717a45214902/resource/39455901-5488-4a01-8594-7b2b0a1e85a1/download/serie-tiempo-turismo-internacional.csv",
+  "df_servicios_data.csv"        = "https://infra.datos.gob.ar/catalog/sspm/dataset/185/distribution/185.1/download/cobros-pagos-bienes-servicios.csv",
+  "df_ica_data.csv"              = "https://infra.datos.gob.ar/catalog/sspm/dataset/74/distribution/74.3/download/intercambio-comercial-argentino-mensual.csv",
+  "df_liquid_agro_data.csv"      = "https://infra.datos.gob.ar/catalog/sspm/dataset/349/distribution/349.2/download/liquidacion-divisas-exportaciones-oleaginosas-cereales-mensual.csv",
+  "df_rrii_pasivos_data.csv"     = "https://infra.datos.gob.ar/catalog/sspm/dataset/92/distribution/92.2/download/reservas-internacionales-pasivos-financieros-bcra.csv",
+
+  # --- BLOQUE 6: TASAS DE INTERÉS Y REM ---
+  "tasa_interes_locales.csv"     = "https://infra.datos.gob.ar/catalog/sspm/dataset/89/distribution/89.1/download/principales-tasas-interes.csv",
+  "df_REM.csv"                   = "https://infra.datos.gob.ar/catalog/sspm/dataset/430/distribution/430.1/download/relevamiento-expectativas-mercado-rem.csv"
+)
+
+reporte_descargas <- purrr::imap_dfr(catalogo_urls, ~descargar_archivo(.x, .y, carpeta = input_dir))
+
+DT::datatable(
+  reporte_descargas,
+  caption = "Resumen de Descarga y Actualización en Input/",
+  options = list(pageLength = 15, scrollX = TRUE)
+)
+```
+
+```{r turismo}
+# Descarga manual desde chrome y mover
+origen_turismo  <- file.path(Sys.getenv("HOME"), "Downloads", "serie-tiempo-turismo-internacional.csv")
+destino_turismo <- file.path(input_dir, "df_turismo_data.csv")
+
+if (file.exists(origen_turismo)) {
+  file.copy(origen_turismo, destino_turismo, overwrite = TRUE)
+  unlink(origen_turismo)
+  message("✓ Archivo movido correctamente a: ", destino_turismo)
+} else {
+  warning("No se encontró el archivo en ", origen_turismo)
+}
+
+```
+
+---
+
+# 3. Pre-procesamiento de Archivos Especiales en `Input/`
+
+Algunos datasets oficiales se publican en formatos estructurados complejos (`.xlsx` multi-encabezado del INDEC y archivos `.zip` con bases `.mdb` de Microsoft Access del Ministerio de Economía). Los estandarizamos a `.csv` limpio dentro de `Input/` para agilizar el **Paso 2**.
+
+## 3.1 Dotación de Personal de la Administración Pública Nacional (`dotacion_empleo.xlsx`)
+
+```{r procesar_dotacion_apn}
+ruta_excel_dotacion <- file.path(input_dir, "dotacion_empleo.xlsx")
+
+if (file.exists(ruta_excel_dotacion)) {
+  tryCatch({
+    # Leer la hoja 'serie  cuadro 1' (con doble espacio, igual que el archivo INDEC)
+    hojas <- readxl::excel_sheets(ruta_excel_dotacion)
+    hoja_objetivo <- hojas[grepl("cuadro 1", hojas, ignore.case = TRUE)][1]
+    
+    # Leer encabezado multinivel (filas 3 y 4 del Excel, equivalentes a header=[2,3] en Python)
+    raw_encabezado <- readxl::read_excel(ruta_excel_dotacion, sheet = hoja_objetivo, skip = 2, n_max = 2, col_names = FALSE)
+    raw_datos      <- readxl::read_excel(ruta_excel_dotacion, sheet = hoja_objetivo, skip = 4, col_names = FALSE)
+    
+    # Construir nombres de columna unificados
+    nombres_cols <- vapply(seq_len(ncol(raw_encabezado)), function(j) {
+      top_val <- as.character(raw_encabezado[[j]][1])
+      bot_val <- as.character(raw_encabezado[[j]][2])
+      if (!is.na(top_val) && grepl("Estructura organizativa", top_val, ignore.case = TRUE)) {
+        return("Estructura organizativa")
+      }
+      if (!is.na(bot_val) && bot_val != "") return(bot_val)
+      if (!is.na(top_val) && top_val != "") return(top_val)
+      return(paste0("col_", j))
+    }, character(1))
+    
+    names(raw_datos) <- make.unique(nombres_cols)
+    
+    # Limpieza inicial de filas
+    df_cuadro1 <- raw_datos %>%
+      filter(!if_all(everything(), is.na)) %>%
+      filter(is.na(`Estructura organizativa`) | `Estructura organizativa` != "Personas") %>%
+      tidyr::fill(`Estructura organizativa`, .direction = "down") %>%
+      filter(!is.na(`Estructura organizativa`))
+    
+    # Función auxiliar para parsear fechas mixtas (números seriales de Excel o texto ej. "Sep-23")
+    parsear_fecha_indec <- function(x) {
+      x_clean <- trimws(gsub("\\([^)]*\\)", "", as.character(x)))
+      num_val <- suppressWarnings(as.numeric(x_clean))
+      
+      res <- rep(as.Date(NA), length(x_clean))
+      
+      # 1) Números seriales de Excel (entre 30000 y 60000)
+      es_serial <- !is.na(num_val) & num_val > 30000 & num_val < 60000
+      res[es_serial] <- as.Date(num_val[es_serial], origin = "1899-12-30")
+      
+      # 2) Formatos texto (inglés y español)
+      idx_texto <- which(!es_serial & !is.na(x_clean) & x_clean != "")
+      if (length(idx_texto) > 0) {
+        txt <- x_clean[idx_texto]
+        # Normalizar meses en español a inglés para parseo uniforme
+        reemplazos <- c(
+          "Ene" = "Jan", "Abr" = "Apr", "Ago" = "Aug", "Dic" = "Dec",
+          "Set" = "Sep"
+        )
+        for (k in names(reemplazos)) {
+          txt <- gsub(k, reemplazos[[k]], txt, ignore.case = TRUE)
+        }
+        # Agregar día 01 si solo viene Mes-Año (ej. Sep-23 o Sep-2023)
+        txt_con_dia <- ifelse(grepl("^[A-Za-z]{3,9}[-/ ]\\d{2,4}$", txt), paste0("01-", txt), txt)
+        parsed <- suppressWarnings(lubridate::parse_date_time(
+          txt_con_dia,
+          orders = c("d-b-y", "d-b-Y", "d-B-y", "d-B-Y", "Y-m-d", "d/m/Y", "m-Y", "Y-m")
+        ))
+        res[idx_texto] <- as.Date(parsed)
+      }
+      return(res)
+    }
+    
+    df_dotacion_empleo <- df_cuadro1 %>%
+      pivot_longer(
+        cols = -`Estructura organizativa`,
+        names_to = "Fecha_original",
+        values_to = "Dotacion_raw"
+      ) %>%
+      mutate(
+        Fecha = parsear_fecha_indec(Fecha_original),
+        `Dotación total` = suppressWarnings(as.numeric(
+          gsub("[^0-9.-]", "", gsub(",", ".", gsub("\\.", "", as.character(Dotacion_raw))))
+        ))
+      ) %>%
+      filter(!is.na(Fecha), !is.na(`Dotación total`)) %>%
+      select(`Estructura organizativa`, Fecha, `Dotación total`) %>%
+      distinct() %>%
+      arrange(Fecha)
+    
+    readr::write_csv(df_dotacion_empleo, file.path(input_dir, "df_dotacion_empleo.csv"))
+    
+    # Generar también la serie filtrada 'Total' expresada en miles de personas
+    df_dotacion_empleo_total <- df_dotacion_empleo %>%
+      filter(grepl("^Total$", trimws(`Estructura organizativa`), ignore.case = TRUE)) %>%
+      mutate(`Dotación total` = if (max(`Dotación total`, na.rm = TRUE) > 10000) round(`Dotación total` / 1000, 2) else `Dotación total`)
+    
+    readr::write_csv(df_dotacion_empleo_total, file.path(input_dir, "df_dotacion_empleo_total.csv"))
+    message(sprintf("✓ Dotación APN procesada: %d registros guardados en Input/df_dotacion_empleo.csv", nrow(df_dotacion_empleo)))
+  }, error = function(e) {
+    warning("Error procesando dotacion_empleo.xlsx: ", conditionMessage(e))
+  })
+}
+```
+
+## 3.2 Bases Trimestrales de Deuda Pública Bruta (`SIGADE - .zip / .mdb`)
+
+Descarga iterativa desde el 1T-2019 hasta el trimestre actual, extracción de la base `.mdb` y lectura de la tabla `'Saldo de Deuda en Situación de Pago Normal'`. Soporta tanto **Windows** (vía controlador ODBC de Microsoft Access) como **Linux/macOS** (vía `mdbtools`).
+
+```{r procesar_deuda_sigade}
+leer_tabla_mdb <- function(ruta_mdb, tabla_preferida = "Saldo de Deuda en Situación de Pago Normal") {
+  # Opción A: Windows con RODBC / odbc
+  if (.Platform$OS.type == "windows") {
+    if (requireNamespace("RODBC", quietly = TRUE)) {
+      conn_str <- paste0("Driver={Microsoft Access Driver (*.mdb, *.accdb)};DBQ=", normalizePath(ruta_mdb, winslash = "/"))
+      con <- tryCatch(RODBC::odbcDriverConnect(conn_str), error = function(e) NULL)
+      if (!is.null(con)) {
+        on.exit(RODBC::odbcClose(con), add = TRUE)
+        tablas <- RODBC::sqlTables(con, tableType = "TABLE")$TABLE_NAME
+        tabla_obj <- if (tabla_preferida %in% tablas) tabla_preferida else tablas[grepl("saldo.*deuda", tablas, ignore.case = TRUE)][1]
+        if (!is.na(tabla_obj)) {
+          return(as_tibble(RODBC::sqlFetch(con, tabla_obj, as.is = TRUE)))
+        }
+      }
+    }
+  }
+  
+  # Opción B: Linux / macOS / Windows con mdbtools en PATH
+  if (nzchar(Sys.which("mdb-tables")) && nzchar(Sys.which("mdb-export"))) {
+    tablas <- system2("mdb-tables", args = c("-1", shQuote(ruta_mdb)), stdout = TRUE)
+    tabla_obj <- if (tabla_preferida %in% tablas) tabla_preferida else tablas[grepl("saldo.*deuda", tablas, ignore.case = TRUE)][1]
+    if (!is.na(tabla_obj)) {
+      csv_txt <- system2("mdb-export", args = c(shQuote(ruta_mdb), shQuote(tabla_obj)), stdout = TRUE)
+      return(readr::read_csv(I(paste(csv_txt, collapse = "\n")), show_col_types = FALSE))
+    }
+  }
+  
+  stop("No se encontró controlador ODBC de Access ni mdbtools instalado en el sistema.")
+}
+
+# Generar cierres trimestrales desde 2019-03-31 hasta la fecha actual
+fechas_trimestrales <- seq(as.Date("2019-03-01"), Sys.Date(), by = "quarter") %>%
+  lubridate::ceiling_date("quarter") - lubridate::days(1)
+
+dir_temp_deuda <- file.path(input_dir, "_temp_deuda_sigade")
+dir.create(dir_temp_deuda, recursive = TRUE, showWarnings = FALSE)
+
+lista_deuda <- list()
+
+for (f_trim in as.list(fechas_trimestrales)) {
+  anio <- format(f_trim, "%Y")
+  mes  <- format(f_trim, "%m")
+  dia  <- format(f_trim, "%d")
+  
+  # Formato oficial del Ministerio de Economía: YYYY-DD-MM
+  tag_fecha <- sprintf("%s-%s-%s", anio, dia, mes)
+  url_zip   <- sprintf("https://www.argentina.gob.ar/sites/default/files/sin_cod_2003-para_el_sitio_basesigade_%s.zip", tag_fecha)
+  ruta_zip  <- file.path(dir_temp_deuda, sprintf("basesigade_%s.zip", tag_fecha))
+  
+  resp <- tryCatch(
+    httr::GET(url_zip, httr::add_headers(`User-Agent` = "Mozilla/5.0"), httr::timeout(45), httr::write_disk(ruta_zip, overwrite = TRUE)),
+    error = function(e) NULL
+  )
+  
+  if (!is.null(resp) && httr::status_code(resp) == 200 && file.exists(ruta_zip) && file.info(ruta_zip)$size > 1000) {
+    archivos_zip <- tryCatch(unzip(ruta_zip, list = TRUE)$Name, error = function(e) character(0))
+    mdb_rel <- archivos_zip[grepl("\\.mdb$", archivos_zip, ignore.case = TRUE)][1]
+    
+    if (!is.na(mdb_rel)) {
+      unzip(ruta_zip, files = mdb_rel, exdir = dir_temp_deuda, overwrite = TRUE)
+      ruta_mdb <- file.path(dir_temp_deuda, mdb_rel)
+      
+      df_q <- tryCatch(leer_tabla_mdb(ruta_mdb), error = function(e) {
+        message(sprintf("  ! No se pudo leer %s: %s", basename(ruta_mdb), conditionMessage(e)))
+        NULL
+      })
+      
+      if (!is.null(df_q) && nrow(df_q) > 0) {
+        df_q$fecha <- f_trim
+        lista_deuda[[tag_fecha]] <- df_q
+        message(sprintf("✓ Deuda SIGADE cargada: %s (%d filas)", tag_fecha, nrow(df_q)))
+      }
+    }
+  }
+}
+
+if (length(lista_deuda) > 0) {
+  df_deuda_unificada <- bind_rows(lista_deuda)
+  
+  # Estandarizar nombres de columnas (minúsculas y guiones bajos)
+  names(df_deuda_unificada) <- names(df_deuda_unificada) %>%
+    trimws() %>%
+    gsub("\\s+", "_", .) %>%
+    tolower()
+  
+  # Conversión de tipos numéricos y fechas
+  if ("fecha_de_firma" %in% names(df_deuda_unificada)) {
+    df_deuda_unificada$fecha_de_firma <- suppressWarnings(lubridate::mdy_hms(df_deuda_unificada$fecha_de_firma))
+  }
+  for (col_num in c("saldo_en_moneda_de_origen", "saldo_en_dólares")) {
+    if (col_num %in% names(df_deuda_unificada)) {
+      df_deuda_unificada[[col_num]] <- suppressWarnings(as.numeric(df_deuda_unificada[[col_num]]))
+    }
+  }
+  for (col_cat in c("clasificación_de_la_deuda", "moneda_del_prestamo", "tipo_de_tasa", "moneda_de_pago")) {
+    if (col_cat %in% names(df_deuda_unificada)) {
+      df_deuda_unificada[[col_cat]] <- trimws(as.character(df_deuda_unificada[[col_cat]]))
+    }
+  }
+  
+  ruta_deuda_final <- file.path(input_dir, "deuda_bruta_unificada_cleaned.csv")
+  readr::write_csv(df_deuda_unificada, ruta_deuda_final)
+  message(sprintf("✓ Base unificada de deuda guardada en: %s (%d registros totales)", ruta_deuda_final, nrow(df_deuda_unificada)))
+} else {
+  warning("No se pudieron consolidar trimestres de SIGADE en esta ejecución (verifique conexión o controlador Access/ODBC).")
+}
+
+# Limpiar archivos temporales comprimidos
+unlink(dir_temp_deuda, recursive = TRUE)
+```
+
+---
+
+# 4. Verificación Final de Archivos en `Input/`
+
+```{r verificar_input}
+archivos_en_input <- tibble(
+  archivo = list.files(input_dir),
+  tamano_kb = round(file.info(list.files(input_dir, full.names = TRUE))$size / 1024, 1),
+  ultima_modificacion = format(file.info(list.files(input_dir, full.names = TRUE))$mtime, "%Y-%m-%d %H:%M:%S")
+)
+
+cat("Total de archivos disponibles en Input/:", nrow(archivos_en_input), "\n")
+DT::datatable(archivos_en_input, options = list(pageLength = 20))
+```
