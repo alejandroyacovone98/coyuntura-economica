@@ -1,0 +1,3051 @@
+---
+title: "Paso 2: Procesamiento y Visualización Interactiva de Coyuntura Económica"
+subtitle: "Monitor de Coyuntura Nacional Argentina - OBS/MGSM"
+author: "Alejandro Yacovone - Responsable de Estudios Económicos"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: true
+      smooth_scroll: true
+    theme: flatly
+    highlight: tango
+    code_folding: hide
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10.5,
+  fig.height = 6.5
+)
+```
+
+<style>
+.plotly.html-widget {
+  display: block !important;
+  position: relative !important;
+  margin-bottom: 24px !important;
+  clear: both !important;
+}
+.separador-nota {
+  display: block;
+  height: 14px;
+  clear: both;
+}
+blockquote.nota-metodologica {
+  display: block;
+  clear: both;
+  background-color: #f8fafc;
+  border-left: 4px solid #0b4f6c;
+  padding: 12px 16px;
+  margin-top: 10px;
+  margin-bottom: 34px;
+  font-size: 0.90em;
+  line-height: 1.55;
+  color: #334155;
+  border-radius: 0 6px 6px 0;
+}
+blockquote.nota-metodologica p {
+  margin: 4px 0;
+}
+.panel-comparador-periodos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  font-size: 0.88em;
+  color: #1e293b;
+}
+.panel-comparador-periodos label {
+  font-weight: 600;
+  margin-right: 4px;
+  margin-bottom: 0;
+}
+.panel-comparador-periodos select {
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid #94a3b8;
+  background-color: #ffffff;
+  color: #0f172a;
+  font-size: 0.95em;
+}
+</style>
+
+
+
+
+Este documento corresponde al **Paso 2** del flujo de trabajo que tiene como objetivo el procesamiento sistemático y visualización de indicadores económicos de Argentina que sirvan para la elaboración de informes de coyuntura económica. Por lo tanto, se constituye en un insumo fundamental para los hacedores de política a nivel nacional y local. El **Paso 1** refiere a la descarga y orden de las bases de datos que se procesarán aquí. La idea es sincronizar el proyecto con Git y GitHub para darle reproducibilidad y difusión. 
+
+Declaración ética del uso de IA: Quien escribe utilizó el el modelo Hidrogen de Gemini IA para hacer correcciones al código original que permitieran su ejecución más eficiente y ordenada, además de la asistencia para la configuraciones de gráficos y su sincronización con GitHub. El resto es autoría personal y cualquier error conceptual respecto de los indicadores en cuestión es exclusivamente atribuible a quien escribe. 
+
+# 1. Configuración del Entorno, Rutas y Funciones Interactivas
+
+En este paso, se lee los insumos en `Input/`, ejecuta los cálculos econométricos (desestacionalización **X-13ARIMA-SEATS** mediante `seasonal`), y presenta visualizaciones interactivas con:
+
+- **Control dinámico de escala del eje Y** (`Auto-ajuste al rango visible`, `Desde 0` y `Logarítmica`, además de zoom libre sobre ambos ejes).
+- **Comparador manual de períodos** en gráficos sectoriales y de variación (permitiendo comparar el último mes disponible contra el mismo mes del año anterior o contra cualquier hito histórico/político, como **noviembre de 2023**).
+- **Denominaciones sectoriales estandarizadas** en español formal (corrigiendo nombres crudos de bases oficiales como `ensenianza` a `Enseñanza`, entre otros).
+- **Notas metodológicas en Markdown** ubicadas con espacio explícito debajo de cada gráfico para evitar superposiciones.
+
+```{r librerias_y_rutas}
+paquetes_necesarios <- c(
+  "tidyverse",
+  "lubridate",
+  "readxl",
+  "seasonal",
+  "x13binary",
+  "plotly",
+  "scales",
+  "DT",
+  "here",
+  "zoo",
+  "htmltools",
+  "htmlwidgets",
+  "jsonlite"
+)
+
+paquetes_faltantes <- paquetes_necesarios[!(paquetes_necesarios %in% installed.packages()[, "Package"])]
+if (length(paquetes_faltantes) > 0) {
+  install.packages(paquetes_faltantes, repos = "https://cloud.r-project.org")
+}
+
+invisible(lapply(paquetes_necesarios, library, character.only = TRUE))
+
+detectar_raiz_proyecto <- function() {
+  if (dir.exists("Input") || grepl("Coyuntura", basename(getwd()), ignore.case = TRUE)) {
+    return(normalizePath(getwd(), winslash = "/"))
+  }
+  if (dir.exists("../Input") || grepl("Coyuntura", basename(dirname(getwd())), ignore.case = TRUE)) {
+    return(normalizePath("..", winslash = "/"))
+  }
+  return(normalizePath(here::here(), winslash = "/"))
+}
+
+root_dir   <- detectar_raiz_proyecto()
+input_dir  <- file.path(root_dir, "Input")
+output_dir <- file.path(root_dir, "Output")
+
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Helper para lectura segura de CSV desde Input/
+leer_input <- function(nombre_archivo) {
+  ruta <- file.path(input_dir, nombre_archivo)
+  if (!file.exists(ruta)) {
+    warning(paste("Archivo no encontrado en Input/:", nombre_archivo))
+    return(NULL)
+  }
+  readr::read_csv(ruta, show_col_types = FALSE)
+}
+
+# Helper para formato de trimestre en números romanos (ej. "IV.2023")
+formatear_trimestre <- function(fechas) {
+  romanos <- c("I", "II", "III", "IV")
+  paste0(romanos[lubridate::quarter(fechas)], ".", lubridate::year(fechas))
+}
+
+# Diccionario de estandarización de nombres de ramas, rubros y categorías
+limpiar_nombre_categoria <- function(x) {
+  diccionario <- c(
+    # Nivel general y agregados
+    "emae_original" = "EMAE Nivel General",
+    "producto_interno_bruto_precios_mercado" = "PIB a Precios de Mercado",
+    "nivel_general" = "Nivel General",
+    "ucii_nivel_general" = "Nivel General",
+
+    # Ramas EMAE / VAB Cuentas Nacionales (16 letras de actividad + impuestos)
+    "agricultura_ganaderia_caza_silvicultura" = "Agricultura, ganadería, caza y silvicultura",
+    "pesca" = "Pesca",
+    "explotacion_minas_canteras" = "Explotación de minas y canteras",
+    "industria_manufacturera" = "Industria manufacturera",
+    "suministro_electricidad_gas_agua" = "Electricidad, gas y agua",
+    "electricidad_gas_agua" = "Electricidad, gas y agua",
+    "construccion" = "Construcción",
+    "comercio_mayorista_minorista_reparaciones" = "Comercio mayorista, minorista y reparaciones",
+    "hoteles_restaurantes" = "Hoteles y restaurantes",
+    "transporte_almacenamiento_comunicaciones" = "Transporte, almacenamiento y comunicaciones",
+    "intermediacion_financiera" = "Intermediación financiera",
+    "actividades_inmobiliarias_empresariales_alquiler" = "Actividades inmobiliarias, empresariales y de alquiler",
+    "admin_publica_planes_seguridad_social_afiliacion_obligatoria" = "Administración pública y defensa; seguridad social obligatoria",
+    "administracion_publica_defensa_planes_seguridad_social_afiliacion_obligatoria" = "Administración pública y defensa; seguridad social obligatoria",
+    "ensenianza" = "Enseñanza",
+    "enseñanza" = "Enseñanza",
+    "servicios_sociales_salud" = "Servicios sociales y de salud",
+    "otras_actividades_servicios_comunitarias_sociales_personales" = "Otras actividades de servicios comunitarios, sociales y personales",
+    "hogares_privs_servicio_domestico" = "Hogares privados con servicio doméstico",
+    "hogares_privados_servicio_domestico" = "Hogares privados con servicio doméstico",
+    "impuesto_valor_agregado" = "Impuesto al Valor Agregado (IVA)",
+    "derechos_importacion" = "Derechos de importación",
+    "impuestos_productos_netos_subsidios" = "Impuestos a los productos netos de subsidios",
+
+    # Bloques industriales UCI
+    "productos_alimenticios_bebidas" = "Productos alimenticios y bebidas",
+    "productos_tabaco" = "Productos del tabaco",
+    "productos_textiles" = "Productos textiles",
+    "edicion_impresion" = "Edición e impresión",
+    "refinacion_petroleo" = "Refinación del petróleo",
+    "sustancias_productos_quimicos" = "Sustancias y productos químicos",
+    "productos_caucho_plastico" = "Productos de caucho y plástico",
+    "productos_minerales_no_metalicos" = "Productos minerales no metálicos",
+    "industrias_metalicas_basicas" = "Industrias metálicas básicas",
+    "metalmecanica_excluida_industria_automotriz" = "Metalmecánica (excl. industria automotriz)",
+    "vehiculos_automotores" = "Vehículos automotores",
+    "papel_carton" = "Papel y cartón",
+
+    # Divisiones COICOP del IPC Nacional
+    "alimentos_bebidas_no_alcoholicas" = "Alimentos y bebidas no alcohólicas",
+    "bebidas_alcoholicas_tabaco" = "Bebidas alcohólicas y tabaco",
+    "prendas_vestir_calzado" = "Prendas de vestir y calzado",
+    "vivienda_agua_electricidad_gas_otros_combustibles" = "Vivienda, agua, electricidad, gas y otros combustibles",
+    "equipamiento_mantenimiento_hogar" = "Equipamiento y mantenimiento del hogar",
+    "salud" = "Salud",
+    "transporte" = "Transporte",
+    "comunicacion" = "Comunicación",
+    "recreacion_cultura" = "Recreación y cultura",
+    "educacion" = "Educación",
+    "restaurantes_hoteles" = "Restaurantes y hoteles",
+    "bienes_servicios_varios" = "Bienes y servicios varios"
+  )
+
+  vapply(as.character(x), function(val) {
+    clave <- tolower(trimws(val))
+    clave_sin_prefijo <- gsub("^(ucii_|ipc_)", "", clave)
+    clave_sin_prefijo <- gsub("_nacional$", "", clave_sin_prefijo)
+
+    if (clave %in% names(diccionario)) {
+      return(diccionario[[clave]])
+    }
+    if (clave_sin_prefijo %in% names(diccionario)) {
+      return(diccionario[[clave_sin_prefijo]])
+    }
+
+    txt <- gsub("_", " ", clave_sin_prefijo)
+    txt <- gsub("\\bensenianza\\b", "enseñanza", txt)
+    txt <- gsub("\\badministracion\\b", "administración", txt)
+    txt <- gsub("\\bpublica\\b", "pública", txt)
+    txt <- gsub("\\beconomica\\b", "económica", txt)
+    txt <- gsub("\\bintermediacion\\b", "intermediación", txt)
+    txt <- gsub("\\bexplotacion\\b", "explotación", txt)
+    txt <- gsub("\\bconstruccion\\b", "construcción", txt)
+    txt <- gsub("\\beducacion\\b", "educación", txt)
+    txt <- gsub("\\bcomunicacion\\b", "comunicación", txt)
+    txt <- gsub("\\brecreacion\\b", "recreación", txt)
+    txt <- gsub("\\balcoholicas\\b", "alcohólicas", txt)
+    txt <- gsub("\\bpetroleo\\b", "petróleo", txt)
+    txt <- gsub("\\bquimicos\\b", "químicos", txt)
+    txt <- gsub("\\bplastico\\b", "plástico", txt)
+    txt <- gsub("\\bmetalicas\\b", "metálicas", txt)
+    txt <- gsub("\\bbasicas\\b", "básicas", txt)
+    txt <- gsub("\\bvehiculos\\b", "vehículos", txt)
+    txt <- gsub("\\bcarton\\b", "cartón", txt)
+    txt <- gsub("\\brefinacion\\b", "refinación", txt)
+    txt <- gsub("\\bedicion\\b", "edición", txt)
+    txt <- gsub("\\bimpresion\\b", "impresión", txt)
+    txt <- gsub("\\bganaderia\\b", "ganadería", txt)
+    txt <- gsub("\\bmineria\\b", "minería", txt)
+    txt <- gsub("\\bafiliacion\\b", "afiliación", txt)
+    txt <- gsub("\\bdomestico\\b", "doméstico", txt)
+    # Capitalizar solo primera letra para formato editorial limpio
+    paste0(toupper(substr(txt, 1, 1)), substr(txt, 2, nchar(txt)))
+  }, character(1))
+}
+
+# Línea horizontal de referencia en Y = 0
+linea_cero <- function(color = "#64748b", dash = "dot", width = 1.1) {
+  list(
+    type = "line",
+    xref = "paper",
+    x0 = 0,
+    x1 = 1,
+    yref = "y",
+    y0 = 0,
+    y1 = 0,
+    line = list(color = color, dash = dash, width = width)
+  )
+}
+
+# Helper 1: Selector interactivo de fechas + Control dinámico de escala del eje Y
+# Incluye:
+#  - Botones de rango temporal (6M, 1A, 2A, 5A, Todo)
+#  - Botones de escala del eje Y (Y: Auto, Y: Desde 0, Y: Log)
+#  - Reajuste automático de Y al recortar el eje X (cuando Y está en modo Auto)
+#  - Zoom libre en ambos ejes (fixedrange = FALSE)
+aplicar_filtro_fechas <- function(p, fecha_inicio = NULL, fecha_fin = NULL,
+                                  formato_tick = "%Y-%m", frecuencia = "mensual",
+                                  tiene_leyenda = FALSE, altura = 540,
+                                  permitir_log = TRUE) {
+  botones_x <- switch(
+    frecuencia,
+    "diaria" = list(
+      list(count = 3, label = "3M", step = "month", stepmode = "backward"),
+      list(count = 6, label = "6M", step = "month", stepmode = "backward"),
+      list(count = 1, label = "1A", step = "year", stepmode = "backward"),
+      list(count = 3, label = "3A", step = "year", stepmode = "backward"),
+      list(step = "all", label = "Todo")
+    ),
+    "trimestral" = list(
+      list(count = 1, label = "1A", step = "year", stepmode = "backward"),
+      list(count = 3, label = "3A", step = "year", stepmode = "backward"),
+      list(count = 5, label = "5A", step = "year", stepmode = "backward"),
+      list(count = 10, label = "10A", step = "year", stepmode = "backward"),
+      list(step = "all", label = "Todo")
+    ),
+    "semestral" = list(
+      list(count = 3, label = "3A", step = "year", stepmode = "backward"),
+      list(count = 5, label = "5A", step = "year", stepmode = "backward"),
+      list(count = 10, label = "10A", step = "year", stepmode = "backward"),
+      list(step = "all", label = "Todo")
+    ),
+    "anual" = list(
+      list(count = 5, label = "5A", step = "year", stepmode = "backward"),
+      list(count = 10, label = "10A", step = "year", stepmode = "backward"),
+      list(count = 15, label = "15A", step = "year", stepmode = "backward"),
+      list(step = "all", label = "Todo")
+    ),
+    list(
+      list(count = 6, label = "6M", step = "month", stepmode = "backward"),
+      list(count = 1, label = "1A", step = "year", stepmode = "backward"),
+      list(count = 2, label = "2A", step = "year", stepmode = "backward"),
+      list(count = 5, label = "5A", step = "year", stepmode = "backward"),
+      list(step = "all", label = "Todo")
+    )
+  )
+
+  botones_y <- list(
+    list(
+      method = "relayout",
+      args = list(list("yaxis.type" = "linear", "yaxis.rangemode" = "normal", "yaxis.autorange" = TRUE)),
+      label = "Y: Auto"
+    ),
+    list(
+      method = "relayout",
+      args = list(list("yaxis.type" = "linear", "yaxis.rangemode" = "tozero", "yaxis.autorange" = TRUE)),
+      label = "Y: Desde 0"
+    )
+  )
+
+  if (permitir_log) {
+    botones_y[[length(botones_y) + 1]] <- list(
+      method = "relayout",
+      args = list(list("yaxis.type" = "log", "yaxis.autorange" = TRUE)),
+      label = "Y: Log"
+    )
+  }
+
+  rango_inicial <- if (!is.null(fecha_inicio) && !is.null(fecha_fin)) {
+    c(as.character(fecha_inicio), as.character(fecha_fin))
+  } else {
+    NULL
+  }
+
+  y_selector <- if (tiene_leyenda) 1.15 else 1.03
+  margen_sup <- if (tiene_leyenda) 140 else 100
+
+  out <- p %>%
+    layout(
+      height = altura,
+      dragmode = "zoom",
+      xaxis = list(
+        type = "date",
+        range = rango_inicial,
+        tickformat = formato_tick,
+        automargin = TRUE,
+        title = list(standoff = 12),
+        rangeselector = list(
+          bgcolor = "#f1f5f9",
+          activecolor = "#0b4f6c",
+          bordercolor = "#cbd5e1",
+          borderwidth = 1,
+          font = list(size = 11, color = "#1e293b"),
+          x = 0,
+          xanchor = "left",
+          y = y_selector,
+          yanchor = "bottom",
+          buttons = botones_x
+        ),
+        rangeslider = list(
+          visible = TRUE,
+          thickness = 0.055,
+          bgcolor = "#f8fafc",
+          bordercolor = "#cbd5e1"
+        )
+      ),
+      yaxis = list(
+        automargin = TRUE,
+        fixedrange = FALSE,
+        title = list(standoff = 10)
+      ),
+      updatemenus = list(
+        list(
+          type = "buttons",
+          direction = "right",
+          active = 0,
+          x = 1.0,
+          xanchor = "right",
+          y = y_selector,
+          yanchor = "bottom",
+          bgcolor = "#f1f5f9",
+          bordercolor = "#cbd5e1",
+          borderwidth = 1,
+          font = list(size = 11, color = "#1e293b"),
+          buttons = botones_y
+        )
+      ),
+      margin = list(t = margen_sup, b = 75, l = 75, r = 30)
+    ) %>%
+    config(
+      displaylogo = FALSE,
+      scrollZoom = TRUE,
+      modeBarButtonsToAdd = list("resetScale2d")
+    )
+
+  if (tiene_leyenda) {
+    out <- out %>%
+      layout(
+        legend = list(
+          orientation = "h",
+          x = 0,
+          xanchor = "left",
+          y = 1.02,
+          yanchor = "bottom",
+          bgcolor = "rgba(255,255,255,0.88)",
+          font = list(size = 11)
+        )
+      )
+  }
+
+  # Reajuste dinámico del eje Y al cambiar la ventana temporal en el eje X
+  js_autoscale_y <- "
+  function(el, x) {
+    function ajustarY(xRange) {
+      if (!el.layout || !el.layout.yaxis) return;
+      if (el.layout.yaxis.type === 'log') return;
+      var xMin = xRange ? new Date(xRange[0]).getTime() : -Infinity;
+      var xMax = xRange ? new Date(xRange[1]).getTime() : Infinity;
+      var yMin = Infinity, yMax = -Infinity;
+      (el.data || []).forEach(function(tr) {
+        if (tr.visible === false || tr.visible === 'legendonly') return;
+        if (!tr.x || !tr.y) return;
+        for (var i = 0; i < tr.x.length; i++) {
+          var t = new Date(tr.x[i]).getTime();
+          var v = Number(tr.y[i]);
+          if (isFinite(t) && isFinite(v) && t >= xMin && t <= xMax) {
+            if (v < yMin) yMin = v;
+            if (v > yMax) yMax = v;
+          }
+        }
+      });
+      if (isFinite(yMin) && isFinite(yMax)) {
+        var toZero = (el.layout.yaxis.rangemode === 'tozero');
+        if (toZero) yMin = Math.min(0, yMin);
+        var span = Math.max(yMax - yMin, Math.abs(yMax) * 0.05, 0.01);
+        var padLow = toZero ? 0 : span * 0.07;
+        var padHigh = span * 0.08;
+        Plotly.relayout(el, {'yaxis.range': [yMin - padLow, yMax + padHigh]});
+      }
+    }
+    if (el.layout && el.layout.xaxis && el.layout.xaxis.range) {
+      setTimeout(function() { ajustarY(el.layout.xaxis.range); }, 80);
+    }
+    el.on('plotly_relayout', function(ed) {
+      if (!ed) return;
+      if (ed['xaxis.range[0]'] && ed['xaxis.range[1]']) {
+        ajustarY([ed['xaxis.range[0]'], ed['xaxis.range[1]']]);
+      } else if (ed['xaxis.range']) {
+        ajustarY(ed['xaxis.range']);
+      } else if (ed['xaxis.autorange'] || ed['yaxis.autorange'] || ed['yaxis.rangemode']) {
+        var xr = (el.layout && el.layout.xaxis && el.layout.xaxis.range) ? el.layout.xaxis.range : null;
+        ajustarY(xr);
+      }
+    });
+  }
+  "
+
+  out <- htmlwidgets::onRender(out, js_autoscale_y)
+  return(out)
+}
+
+# Helper 2: Gráfico de barras horizontales con:
+#  - Selector dual de períodos: Mes A (período evaluado) vs. Mes B (mismo mes año anterior O cualquier mes manual, ej. Nov 2023)
+#  - Botones de escala del eje de valores (Escala: Auto vs. Escala: Desde 0)
+crear_grafico_periodo_ia <- function(df_largo, col_fecha = "indice_tiempo",
+                                     col_cat = "Categoria", col_nivel = "Valor_Actual",
+                                     col_valor_default = "Var_IA",
+                                     titulo_base = "", eje_x_titulo = "Variación (%)",
+                                     sufijo_x = "%",
+                                     margen_izq = NULL, color_destacado = NULL,
+                                     modo_comparativo_doble = FALSE,
+                                     solo_intermensual = FALSE,
+                                     etiqueta_actual = "Período seleccionado",
+                                     etiqueta_prev = "Período de comparación") {
+  df_base <- df_largo %>%
+    transmute(
+      fecha = as.character(as.Date(.data[[col_fecha]])),
+      categoria = as.character(.data[[col_cat]]),
+      nivel = as.numeric(.data[[col_nivel]]),
+      val_def = as.numeric(.data[[col_valor_default]])
+    ) %>%
+    filter(!is.na(fecha), !is.na(categoria), is.finite(nivel))
+
+  fechas_ord <- sort(unique(df_base$fecha), decreasing = TRUE)
+  f_ini <- fechas_ord[1]
+  f_ini_date <- as.Date(f_ini)
+  f_prev_default <- as.character(f_ini_date %m-% years(1))
+  if (!(f_prev_default %in% fechas_ord) && length(fechas_ord) > 1) {
+    f_prev_default <- fechas_ord[min(13, length(fechas_ord))]
+  }
+
+  # Subconjunto inicial para renderizado estático inmediato
+  df_act_ini <- df_base %>% filter(fecha == f_ini)
+  df_prv_ini <- df_base %>% filter(fecha == f_prev_default) %>% select(categoria, nivel_prev = nivel)
+
+  df_plot_ini <- df_act_ini %>%
+    left_join(df_prv_ini, by = "categoria") %>%
+    mutate(
+      valor_calc = if (solo_intermensual) {
+        val_def
+      } else if (modo_comparativo_doble) {
+        nivel
+      } else {
+        (nivel / nivel_prev - 1) * 100
+      },
+      dif_calc = if (modo_comparativo_doble) (nivel - nivel_prev) else valor_calc
+    ) %>%
+    filter(is.finite(valor_calc)) %>%
+    arrange(valor_calc)
+
+  orden_cats <- unique(df_plot_ini$categoria)
+  df_plot_ini <- df_plot_ini %>%
+    mutate(categoria = factor(categoria, levels = orden_cats))
+
+  n_cats <- length(orden_cats)
+  altura_dinamica <- max(480, min(860, 180 + n_cats * 28))
+
+  max_chars <- max(nchar(as.character(orden_cats)), na.rm = TRUE)
+  margen_izq_calc <- if (is.null(margen_izq)) {
+    min(360, max(180, round(max_chars * 6.6) + 28))
+  } else {
+    margen_izq
+  }
+
+  f_ini_lbl  <- format(as.Date(f_ini), "%m-%Y")
+  f_prev_lbl <- format(as.Date(f_prev_default), "%m-%Y")
+
+  botones_escala_x <- list(
+    list(
+      method = "relayout",
+      args = list(list("xaxis.rangemode" = "normal", "xaxis.autorange" = TRUE)),
+      label = "Escala: Auto"
+    ),
+    list(
+      method = "relayout",
+      args = list(list("xaxis.rangemode" = "tozero", "xaxis.autorange" = TRUE)),
+      label = "Escala: Desde 0"
+    )
+  )
+
+  if (!modo_comparativo_doble) {
+    colores_barra <- if (!is.null(color_destacado)) {
+      ifelse(as.character(df_plot_ini$categoria) == color_destacado, "#7e22ce", "#dc2626")
+    } else {
+      ifelse(df_plot_ini$valor_calc >= 0, "#2a9d8f", "#e63946")
+    }
+
+    vals_x <- df_plot_ini$valor_calc
+    span_x <- max(max(vals_x, 0) - min(vals_x, 0), 1)
+    rango_x <- c(
+      ifelse(min(vals_x) < 0, min(vals_x) - span_x * 0.16, 0),
+      max(vals_x) + span_x * 0.20
+    )
+
+    p <- plot_ly(
+      data = df_plot_ini,
+      x = ~valor_calc,
+      y = ~categoria,
+      type = "bar",
+      orientation = "h",
+      marker = list(color = colores_barra),
+      text = ~sprintf(" %+.1f%s ", valor_calc, sufijo_x),
+      textposition = "outside",
+      cliponaxis = FALSE,
+      textfont = list(size = 11, color = "#1e293b"),
+      hovertext = ~sprintf(
+        "<b>%s</b><br>Período (%s): %s<br>Comparación (%s): %s<br><b>Variación: %+.2f%%</b>",
+        categoria,
+        f_ini_lbl, format(round(nivel, 2), big.mark = ","),
+        f_prev_lbl, format(round(nivel_prev, 2), big.mark = ","),
+        valor_calc
+      ),
+      hoverinfo = "text"
+    )
+  } else {
+    vals_x <- c(df_plot_ini$nivel, df_plot_ini$nivel_prev)
+    span_x <- max(max(vals_x, 0) - min(vals_x, 0), 1)
+    rango_x <- c(0, max(vals_x) + span_x * 0.22)
+
+    p <- plot_ly(data = df_plot_ini) %>%
+      add_trace(
+        x = ~nivel_prev,
+        y = ~categoria,
+        name = sprintf("%s (%s)", etiqueta_prev, f_prev_lbl),
+        type = "bar",
+        orientation = "h",
+        marker = list(color = "#94a3b8"),
+        hovertext = ~sprintf(
+          "<b>%s</b><br>%s (%s): <b>%.1f%%</b><br>%s (%s): %.1f%%<br>Diferencia: <b>%+.1f p.p.</b>",
+          categoria, etiqueta_prev, f_prev_lbl, nivel_prev,
+          etiqueta_actual, f_ini_lbl, nivel, dif_calc
+        ),
+        hoverinfo = "text"
+      ) %>%
+      add_trace(
+        x = ~nivel,
+        y = ~categoria,
+        name = sprintf("%s (%s)", etiqueta_actual, f_ini_lbl),
+        type = "bar",
+        orientation = "h",
+        marker = list(color = "#0b4f6c"),
+        text = ~sprintf(" %.1f%% (%+.1f p.p.)", nivel, dif_calc),
+        textposition = "outside",
+        cliponaxis = FALSE,
+        textfont = list(size = 10.5, color = "#0f172a"),
+        hovertext = ~sprintf(
+          "<b>%s</b><br>%s (%s): <b>%.1f%%</b><br>%s (%s): %.1f%%<br>Diferencia: <b>%+.1f p.p.</b>",
+          categoria, etiqueta_actual, f_ini_lbl, nivel,
+          etiqueta_prev, f_prev_lbl, nivel_prev, dif_calc
+        ),
+        hoverinfo = "text"
+      )
+  }
+
+  subtitulo_ini <- if (solo_intermensual) {
+    sprintf("<b>%s (%s)</b>", titulo_base, f_ini_lbl)
+  } else {
+    sprintf("<b>%s (%s vs. %s)</b>", titulo_base, f_ini_lbl, f_prev_lbl)
+  }
+
+  p <- p %>%
+    layout(
+      height = altura_dinamica,
+      barmode = if (modo_comparativo_doble) "group" else "relative",
+      bargap = 0.24,
+      title = list(
+        text = subtitulo_ini,
+        x = 0.01,
+        xanchor = "left",
+        y = 0.97
+      ),
+      xaxis = list(
+        title = list(text = eje_x_titulo, standoff = 12),
+        ticksuffix = sufijo_x,
+        range = rango_x,
+        fixedrange = FALSE,
+        zeroline = TRUE,
+        zerolinecolor = "#64748b",
+        zerolinewidth = 1.2,
+        automargin = TRUE
+      ),
+      yaxis = list(
+        title = "",
+        automargin = TRUE,
+        fixedrange = FALSE,
+        tickfont = list(size = 11)
+      ),
+      updatemenus = list(
+        list(
+          type = "buttons",
+          direction = "right",
+          active = 0,
+          x = 1.0,
+          xanchor = "right",
+          y = if (modo_comparativo_doble) 1.12 else 1.09,
+          yanchor = "bottom",
+          bgcolor = "#f1f5f9",
+          bordercolor = "#cbd5e1",
+          borderwidth = 1,
+          font = list(size = 11, color = "#1e293b"),
+          buttons = botones_escala_x
+        )
+      ),
+      margin = list(
+        l = margen_izq_calc,
+        t = if (modo_comparativo_doble) 125 else 100,
+        r = if (modo_comparativo_doble) 105 else 75,
+        b = 65
+      ),
+      legend = list(
+        orientation = "h",
+        x = 0,
+        xanchor = "left",
+        y = 1.02,
+        yanchor = "bottom"
+      )
+    ) %>%
+    config(displaylogo = FALSE, scrollZoom = TRUE)
+
+  # Inyectar controles HTML interactivos para selección manual de Mes A y Mes B (ciclos políticos / interanual)
+  payload_json <- jsonlite::toJSON(
+    list(
+      records = df_base,
+      fechas = fechas_ord,
+      titulo_base = titulo_base,
+      sufijo_x = sufijo_x,
+      color_destacado = ifelse(is.null(color_destacado), "", color_destacado),
+      modo_doble = modo_comparativo_doble,
+      solo_intermensual = solo_intermensual,
+      etiqueta_actual = etiqueta_actual,
+      etiqueta_prev = etiqueta_prev
+    ),
+    auto_unbox = TRUE
+  )
+
+  js_comparador <- sprintf("
+  function(el, x) {
+    var cfg = %s;
+    if (cfg.solo_intermensual) return;
+
+    var byDate = {};
+    cfg.records.forEach(function(r) {
+      if (!byDate[r.fecha]) byDate[r.fecha] = {};
+      byDate[r.fecha][r.categoria] = r.nivel;
+    });
+
+    function fmtMes(iso) {
+      if (!iso) return '';
+      var p = iso.split('-');
+      return p[1] + '-' + p[0];
+    }
+
+    function prevYearSameMonth(iso) {
+      var p = iso.split('-');
+      var y = parseInt(p[0], 10) - 1;
+      return y + '-' + p[1] + '-' + p[2];
+    }
+
+    var bar = document.createElement('div');
+    bar.className = 'panel-comparador-periodos';
+
+    var lblA = document.createElement('label');
+    lblA.textContent = 'Mes a evaluar: ';
+    var selA = document.createElement('select');
+    cfg.fechas.forEach(function(f) {
+      var opt = document.createElement('option');
+      opt.value = f;
+      opt.textContent = fmtMes(f);
+      selA.appendChild(opt);
+    });
+
+    var lblB = document.createElement('label');
+    lblB.textContent = 'Comparar contra: ';
+    var selB = document.createElement('select');
+
+    var optIA = document.createElement('option');
+    optIA.value = '__INTERANUAL__';
+    optIA.textContent = 'Mismo mes del año anterior (Interanual)';
+    selB.appendChild(optIA);
+
+    var hitos = [
+      {fecha: '2023-11-01', texto: '11-2023 (Noviembre 2023 - Cambio de ciclo)'},
+      {fecha: '2023-12-01', texto: '12-2023 (Diciembre 2023)'},
+      {fecha: '2019-12-01', texto: '12-2019 (Diciembre 2019)'},
+      {fecha: '2015-12-01', texto: '12-2015 (Diciembre 2015)'}
+    ];
+    hitos.forEach(function(h) {
+      if (byDate[h.fecha]) {
+        var optH = document.createElement('option');
+        optH.value = h.fecha;
+        optH.textContent = h.texto;
+        selB.appendChild(optH);
+      }
+    });
+
+    var sepOpt = document.createElement('option');
+    sepOpt.disabled = true;
+    sepOpt.textContent = '── Seleccionar cualquier mes ──';
+    selB.appendChild(sepOpt);
+
+    cfg.fechas.forEach(function(f) {
+      var opt = document.createElement('option');
+      opt.value = f;
+      opt.textContent = fmtMes(f);
+      selB.appendChild(opt);
+    });
+
+    bar.appendChild(lblA);
+    bar.appendChild(selA);
+    bar.appendChild(lblB);
+    bar.appendChild(selB);
+
+    el.parentNode.insertBefore(bar, el);
+
+    function actualizarGrafico() {
+      var fA = selA.value;
+      var fB = (selB.value === '__INTERANUAL__') ? prevYearSameMonth(fA) : selB.value;
+      var mapA = byDate[fA] || {};
+      var mapB = byDate[fB] || {};
+
+      var items = [];
+      Object.keys(mapA).forEach(function(cat) {
+        var vA = mapA[cat];
+        var vB = mapB[cat];
+        if (vA !== undefined && vB !== undefined && isFinite(vA) && isFinite(vB) && vB !== 0) {
+          var varPct = ((vA / vB) - 1) * 100;
+          var difPP = vA - vB;
+          items.push({
+            cat: cat,
+            vA: vA,
+            vB: vB,
+            varPct: varPct,
+            difPP: difPP,
+            sortKey: cfg.modo_doble ? vA : varPct
+          });
+        }
+      });
+
+      if (items.length === 0) {
+        Plotly.relayout(el, {
+          'title.text': '<b>' + cfg.titulo_base + ' (' + fmtMes(fA) + ' vs. ' + fmtMes(fB) + ' — Sin datos comparables)</b>'
+        });
+        return;
+      }
+
+      items.sort(function(a, b) { return a.sortKey - b.sortKey; });
+
+      var cats = items.map(function(d) { return d.cat; });
+      var lblFA = fmtMes(fA);
+      var lblFB = fmtMes(fB);
+
+      if (!cfg.modo_doble) {
+        var xVals = items.map(function(d) { return d.varPct; });
+        var colors = items.map(function(d) {
+          if (cfg.color_destacado && d.cat === cfg.color_destacado) return '#7e22ce';
+          if (cfg.color_destacado) return '#dc2626';
+          return d.varPct >= 0 ? '#2a9d8f' : '#e63946';
+        });
+        var texts = items.map(function(d) {
+          var s = d.varPct >= 0 ? '+' : '';
+          return ' ' + s + d.varPct.toFixed(1) + cfg.sufijo_x + ' ';
+        });
+        var hovers = items.map(function(d) {
+          var s = d.varPct >= 0 ? '+' : '';
+          return '<b>' + d.cat + '</b><br>' +
+                 'Período (' + lblFA + '): ' + d.vA.toLocaleString('es-AR', {maximumFractionDigits: 2}) + '<br>' +
+                 'Comparación (' + lblFB + '): ' + d.vB.toLocaleString('es-AR', {maximumFractionDigits: 2}) + '<br>' +
+                 '<b>Variación: ' + s + d.varPct.toFixed(2) + '%%</b>';
+        });
+
+        var minX = Math.min(0, Math.min.apply(null, xVals));
+        var maxX = Math.max(0, Math.max.apply(null, xVals));
+        var span = Math.max(maxX - minX, 1);
+        var rX = [minX < 0 ? minX - span * 0.16 : 0, maxX + span * 0.20];
+
+        Plotly.update(el, {
+          x: [xVals],
+          y: [cats],
+          text: [texts],
+          hovertext: [hovers],
+          'marker.color': [colors]
+        }, {
+          'title.text': '<b>' + cfg.titulo_base + ' (' + lblFA + ' vs. ' + lblFB + ')</b>',
+          'xaxis.range': rX
+        });
+      } else {
+        var xPrev = items.map(function(d) { return d.vB; });
+        var xAct  = items.map(function(d) { return d.vA; });
+        var textsAct = items.map(function(d) {
+          var s = d.difPP >= 0 ? '+' : '';
+          return ' ' + d.vA.toFixed(1) + '%% (' + s + d.difPP.toFixed(1) + ' p.p.)';
+        });
+        var hovPrev = items.map(function(d) {
+          var s = d.difPP >= 0 ? '+' : '';
+          return '<b>' + d.cat + '</b><br>' + cfg.etiqueta_prev + ' (' + lblFB + '): <b>' + d.vB.toFixed(1) + '%%</b><br>' +
+                 cfg.etiqueta_actual + ' (' + lblFA + '): ' + d.vA.toFixed(1) + '%%<br>Diferencia: <b>' + s + d.difPP.toFixed(1) + ' p.p.</b>';
+        });
+        var hovAct = items.map(function(d) {
+          var s = d.difPP >= 0 ? '+' : '';
+          return '<b>' + d.cat + '</b><br>' + cfg.etiqueta_actual + ' (' + lblFA + '): <b>' + d.vA.toFixed(1) + '%%</b><br>' +
+                 cfg.etiqueta_prev + ' (' + lblFB + '): ' + d.vB.toFixed(1) + '%%<br>Diferencia: <b>' + s + d.difPP.toFixed(1) + ' p.p.</b>';
+        });
+
+        var allX = xPrev.concat(xAct);
+        var maxX2 = Math.max.apply(null, allX);
+        var rX2 = [0, maxX2 * 1.22];
+
+        Plotly.update(el, {
+          x: [xPrev, xAct],
+          y: [cats, cats],
+          name: [cfg.etiqueta_prev + ' (' + lblFB + ')', cfg.etiqueta_actual + ' (' + lblFA + ')'],
+          text: [[], textsAct],
+          hovertext: [hovPrev, hovAct]
+        }, {
+          'title.text': '<b>' + cfg.titulo_base + ' (' + lblFA + ' vs. ' + lblFB + ')</b>',
+          'xaxis.range': rX2
+        });
+      }
+    }
+
+    selA.addEventListener('change', actualizarGrafico);
+    selB.addEventListener('change', actualizarGrafico);
+  }
+  ", payload_json)
+
+  p <- htmlwidgets::onRender(p, js_comparador)
+  return(p)
+}
+```
+
+---
+
+# 2. Actividad Económica y Producción (PIB, EMAE y UCI)
+
+## 2.1 Producto Interno Bruto (PIB)
+
+Se aplica el método de ajuste estacional indirecto por componente: se desestacionalizan individualmente las **16 ramas del Valor Agregado Bruto (VAB)** y los componentes impositivos (`impuesto_valor_agregado`, `derechos_importacion`, `impuestos_productos_netos_subsidios`) mediante `seasonal::seas()` y se agregan para obtener `pib_desestacionalizado`.
+
+```{r procesamiento_pib}
+df_pib <- leer_input("pib_trimestral_base2004.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo) %>%
+  mutate(trimestre = formatear_trimestre(indice_tiempo))
+
+col_pib <- "producto_interno_bruto_precios_mercado"
+
+ramas_vab <- c(
+  "agricultura_ganaderia_caza_silvicultura",
+  "pesca",
+  "explotacion_minas_canteras",
+  "industria_manufacturera",
+  "suministro_electricidad_gas_agua",
+  "construccion",
+  "comercio_mayorista_minorista_reparaciones",
+  "hoteles_restaurantes",
+  "transporte_almacenamiento_comunicaciones",
+  "intermediacion_financiera",
+  "actividades_inmobiliarias_empresariales_alquiler",
+  "admin_publica_planes_seguridad_social_afiliacion_obligatoria",
+  "ensenianza",
+  "servicios_sociales_salud",
+  "otras_actividades_servicios_comunitarias_sociales_personales",
+  "hogares_privs_servicio_domestico"
+)
+
+impuestos_cols <- intersect(
+  c("impuesto_valor_agregado", "derechos_importacion", "impuestos_productos_netos_subsidios"),
+  names(df_pib)
+)
+
+componentes <- intersect(c(ramas_vab, impuestos_cols), names(df_pib))
+
+residuo <- df_pib[[col_pib]] - rowSums(df_pib[, componentes], na.rm = TRUE)
+diff_max <- max(abs(residuo), na.rm = TRUE)
+
+componentes_a_procesar <- componentes
+if (diff_max > 1.0) {
+  df_pib$`_residuo_contable` <- residuo
+  componentes_a_procesar <- c(componentes_a_procesar, "_residuo_contable")
+}
+
+desestacionalizar_x13_trimestral <- function(valores, fechas) {
+  idx_validos <- which(!is.na(valores))
+  v <- valores[idx_validos]
+  f <- fechas[idx_validos]
+  
+  inicio <- c(lubridate::year(min(f)), lubridate::quarter(min(f)))
+  serie_ts <- ts(v, start = inicio, frequency = 4)
+  es_positiva <- all(v > 0)
+  
+  ajuste <- tryCatch({
+    if (es_positiva) {
+      seasonal::seas(serie_ts, regression.aictest = NULL)
+    } else {
+      seasonal::seas(serie_ts, transform.function = "none", regression.aictest = NULL)
+    }
+  }, error = function(e) {
+    tryCatch(
+      seasonal::seas(serie_ts, transform.function = "none", x11 = ""),
+      error = function(e2) NULL
+    )
+  })
+  
+  salida <- rep(NA_real_, length(valores))
+  if (!is.null(ajuste)) {
+    salida[idx_validos] <- as.numeric(seasonal::final(ajuste))
+  } else {
+    decomp <- stl(serie_ts, s.window = "periodic")
+    salida[idx_validos] <- as.numeric(serie_ts - decomp$time.series[, "seasonal"])
+  }
+  return(salida)
+}
+
+matriz_desest <- sapply(componentes_a_procesar, function(comp) {
+  desestacionalizar_x13_trimestral(df_pib[[comp]], df_pib$indice_tiempo)
+})
+
+if ("_residuo_contable" %in% names(df_pib)) {
+  df_pib$`_residuo_contable` <- NULL
+}
+
+df_pib <- df_pib %>%
+  mutate(
+    anio = lubridate::year(indice_tiempo),
+    pib_desestacionalizado = rowSums(matriz_desest, na.rm = FALSE),
+    var_trim_anterior = (.data[[col_pib]] / lag(.data[[col_pib]], 1) - 1) * 100,
+    pib_var_trimestral_desest = (pib_desestacionalizado / lag(pib_desestacionalizado, 1) - 1) * 100,
+    pib_var_interanual = (.data[[col_pib]] / lag(.data[[col_pib]], 4) - 1) * 100
+  ) %>%
+  group_by(anio) %>%
+  mutate(acumulado_anual = cumsum(.data[[col_pib]])) %>%
+  ungroup() %>%
+  mutate(
+    acumulado_anio_anterior = lag(acumulado_anual, 4),
+    var_acumulado_anual_vs_anterior = ((acumulado_anual - acumulado_anio_anterior) / acumulado_anio_anterior) * 100
+  ) %>%
+  select(-anio)
+```
+
+### 2.1.1 Evolución del PIB (Millones de Pesos de 2004)
+
+```{r plot_pib_nivel}
+df_pib_nivel_plot <- df_pib %>% filter(!is.na(pib_desestacionalizado))
+
+plot_ly(df_pib_nivel_plot, x = ~indice_tiempo, customdata = ~trimestre) %>%
+  add_trace(
+    y = ~producto_interno_bruto_precios_mercado,
+    name = "PIB Original",
+    type = "scatter", mode = "lines+markers",
+    line = list(color = "#8c9ba5", dash = "dash", width = 2),
+    marker = list(size = 5),
+    hovertemplate = "<b>%{customdata}</b><br>PIB Original: $%{y:,.0f} millones (pesos de 2004)<extra></extra>"
+  ) %>%
+  add_trace(
+    y = ~pib_desestacionalizado,
+    name = "PIB Desestacionalizado (X-13 Indirecto)",
+    type = "scatter", mode = "lines+markers",
+    line = list(color = "#0b4f6c", width = 3),
+    marker = list(size = 6),
+    hovertemplate = "<b>%{customdata}</b><br>PIB Desest.: $%{y:,.0f} millones (pesos de 2004)<extra></extra>"
+  ) %>%
+  layout(
+    title = list(text = "<b>Producto Interno Bruto — Serie Original vs. Desestacionalizada (X-13)</b>", y = 0.98),
+    xaxis = list(title = "Trimestre"),
+    yaxis = list(title = "Millones de pesos ($) a precios de 2004", tickformat = ",.0f", automargin = TRUE),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2021-01-01"),
+    fecha_fin = max(df_pib_nivel_plot$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "trimestral",
+    tiene_leyenda = TRUE,
+    altura = 540
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Dirección Nacional de Cuentas Nacionales (PIB trimestral a precios constantes de 2004) y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Dato expresado en millones de pesos argentinos ($) a precios constantes de 2004 (precios de mercado). La serie original se obtiene directamente de Cuentas Nacionales (INDEC), mientras que la serie desestacionalizada se calcula mediante el método indirecto X-13ARIMA-SEATS, ajustando estacionalmente cada una de las 16 ramas del Valor Agregado Bruto (VAB) y los impuestos netos de subsidios por separado para luego sumarlos.
+
+---
+
+### 2.1.2 Variación Trimestral del PIB Desestacionalizado (%)
+
+```{r plot_pib_var_trimestral}
+df_pib_plot <- df_pib %>% filter(!is.na(pib_var_trimestral_desest))
+
+plot_ly(
+  df_pib_plot,
+  x = ~indice_tiempo,
+  y = ~pib_var_trimestral_desest,
+  customdata = ~trimestre,
+  type = "bar",
+  name = "Var. Trimestral Desest. (%)",
+  marker = list(color = ifelse(df_pib_plot$pib_var_trimestral_desest >= 0, "#2a9d8f", "#e63946")),
+  hovertemplate = "<b>%{customdata}</b><br>Var. Trim. Desest.: %{y:+.2f}%<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Variación Trimestral del PIB Desestacionalizado (%)</b>", y = 0.97),
+    xaxis = list(title = "Trimestre"),
+    yaxis = list(title = "Variación Trimestral (%)", ticksuffix = "%", automargin = TRUE),
+    shapes = list(linea_cero())
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2021-01-01"),
+    fecha_fin = max(df_pib_plot$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "trimestral",
+    tiene_leyenda = FALSE,
+    altura = 520,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Dirección Nacional de Cuentas Nacionales (PIB trimestral a precios constantes de 2004) y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Dato obtenido calculando la tasa de variación porcentual entre trimestres consecutivos de la serie desestacionalizada del PIB (medida en millones de pesos constantes de 2004): $\left(\frac{\text{PIB\_desest}_t}{\text{PIB\_desest}_{t-1}} - 1\right) \times 100$.
+
+---
+
+### 2.1.3 Variación Interanual del PIB (%)
+
+```{r plot_pib_interanual}
+df_pib_ia <- df_pib %>% filter(!is.na(pib_var_interanual))
+
+plot_ly(
+  df_pib_ia,
+  x = ~indice_tiempo,
+  y = ~pib_var_interanual,
+  customdata = ~trimestre,
+  type = "bar",
+  marker = list(color = ifelse(df_pib_ia$pib_var_interanual >= 0, "#2a9d8f", "#e63946")),
+  hovertemplate = "<b>%{customdata}</b><br>Var. Interanual: %{y:+.2f}%<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Variación Interanual del PIB (%)</b>", y = 0.97),
+    xaxis = list(title = "Trimestre"),
+    yaxis = list(title = "Variación Interanual (%)", ticksuffix = "%"),
+    shapes = list(linea_cero())
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2021-01-01"),
+    fecha_fin = max(df_pib_ia$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "trimestral",
+    tiene_leyenda = FALSE,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Dirección Nacional de Cuentas Nacionales (PIB trimestral a precios de 2004) y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Dato obtenido calculando la variación porcentual interanual sobre la serie original del PIB a precios de mercado constantes de 2004, comparando cada trimestre respecto de igual trimestre del año anterior: $\left(\frac{\text{PIB}_t}{\text{PIB}_{t-4}} - 1\right) \times 100$.
+
+---
+
+### 2.1.4 Ramas Seleccionadas del PIB
+
+```{r plot_pib_ramas}
+actividades_pib <- intersect(
+  c(
+    "agricultura_ganaderia_caza_silvicultura",
+    "explotacion_minas_canteras",
+    "industria_manufacturera",
+    "intermediacion_financiera"
+  ),
+  names(df_pib)
+)
+
+tabla_pesos_pib <- tibble(
+  Actividad = limpiar_nombre_categoria(actividades_pib),
+  `Peso Promedio en PIB (%)` = round(
+    vapply(actividades_pib, function(a) mean(df_pib[[a]], na.rm = TRUE) / mean(df_pib[[col_pib]], na.rm = TRUE) * 100, numeric(1)),
+    2
+  )
+) %>% arrange(desc(`Peso Promedio en PIB (%)`))
+
+DT::datatable(tabla_pesos_pib, caption = "Peso Promedio Histórico de Actividades Seleccionadas en el PIB", options = list(dom = "t"))
+
+for (act in actividades_pib) {
+  df_pib[[paste0(act, "_var_interanual")]] <- (df_pib[[act]] / lag(df_pib[[act]], 4) - 1) * 100
+}
+
+df_pib_ramas_long <- df_pib %>%
+  select(indice_tiempo, trimestre, all_of(paste0(actividades_pib, "_var_interanual"))) %>%
+  pivot_longer(
+    cols = ends_with("_var_interanual"),
+    names_to = "Actividad",
+    values_to = "Var_Interanual"
+  ) %>%
+  filter(!is.na(Var_Interanual)) %>%
+  mutate(
+    Actividad = recode(
+      gsub("_var_interanual$", "", Actividad),
+      "agricultura_ganaderia_caza_silvicultura" = "Agro y Silvicultura",
+      "explotacion_minas_canteras" = "Minas y Canteras",
+      "industria_manufacturera" = "Industria Manufacturera",
+      "intermediacion_financiera" = "Intermediación Financiera"
+    )
+  )
+
+plot_ly(
+  df_pib_ramas_long,
+  x = ~indice_tiempo,
+  y = ~Var_Interanual,
+  color = ~Actividad,
+  customdata = ~trimestre,
+  type = "bar",
+  hovertemplate = "<b>%{customdata}</b><br>%{fullData.name}: %{y:+.1f}%<extra></extra>"
+) %>%
+  layout(
+    barmode = "group",
+    bargap = 0.20,
+    title = list(text = "<b>Variación Interanual de Actividades Económicas Seleccionadas en el PIB (%)</b>", y = 0.98),
+    xaxis = list(title = "Trimestre"),
+    yaxis = list(title = "Variación Interanual (%)", ticksuffix = "%"),
+    shapes = list(linea_cero())
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_pib_ramas_long$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "trimestral",
+    tiene_leyenda = TRUE,
+    altura = 560,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Cuentas Nacionales (Valor Agregado Bruto por rama de actividad a precios constantes de 2004).  
+> **Nota metodológica:** Datos obtenidos calculando la tasa de variación porcentual interanual $\left(\frac{\text{VAB}_t}{\text{VAB}_{t-4}} - 1\right) \times 100$ del Valor Agregado Bruto a precios básicos de 2004 de cada sector. La tabla superior se obtiene promediando históricamente la participación de cada rama sobre el PIB total a precios de mercado.
+
+---
+
+## 2.2 Estimador Mensual de Actividad Económica (EMAE)
+
+```{r procesamiento_emae}
+df_emae_gral <- leer_input("emae_general_base2004.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo))
+df_emae_sect <- leer_input("emae_sectorial_base2004.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo))
+
+df_emae_combinado <- inner_join(df_emae_gral, df_emae_sect, by = "indice_tiempo") %>%
+  arrange(indice_tiempo)
+
+cols_excluir_emae <- c(
+  "indice_tiempo", "emae_original", "emae_desestacionalizada", "emae_tendencia_ciclo",
+  "emae_original_via", "emae_desestacionalizada_vm", "emae_tendencia_ciclo_vm",
+  "variacion_interanual", "variacion_intermensual_desestacionalizada"
+)
+
+cols_sectoriales_emae <- setdiff(names(df_emae_combinado), cols_excluir_emae)
+
+df_emae_combinado <- df_emae_combinado %>%
+  mutate(
+    emae_original_var_interanual = (emae_original / lag(emae_original, 12) - 1) * 100,
+    across(
+      all_of(cols_sectoriales_emae),
+      list(
+        var_interanual   = ~(.x / lag(.x, 12) - 1) * 100,
+        var_intermensual = ~(.x / lag(.x, 1) - 1) * 100
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  )
+```
+
+### 2.2.1 Evolución del Índice EMAE General y Sectores Seleccionados
+
+```{r plot_emae_tendencia}
+sectores_sel_emae <- intersect(
+  c(
+    "industria_manufacturera",
+    "comercio_mayorista_minorista_reparaciones",
+    "agricultura_ganaderia_caza_silvicultura",
+    "explotacion_minas_canteras",
+    "intermediacion_financiera"
+  ),
+  names(df_emae_combinado)
+)
+
+etiquetas_emae_sel <- c(
+  "industria_manufacturera" = "Industria",
+  "comercio_mayorista_minorista_reparaciones" = "Comercio",
+  "agricultura_ganaderia_caza_silvicultura" = "Agro y Silvicultura",
+  "explotacion_minas_canteras" = "Minas y Canteras",
+  "intermediacion_financiera" = "Interm. Financiera"
+)
+
+fecha_corte_emae_5a <- max(df_emae_combinado$indice_tiempo, na.rm = TRUE) - lubridate::years(4)
+
+p_emae_idx <- plot_ly(df_emae_combinado, x = ~indice_tiempo) %>%
+  add_trace(
+    y = ~emae_original,
+    name = "EMAE General",
+    type = "scatter", mode = "lines",
+    line = list(color = "#0f172a", dash = "dash", width = 2.8)
+  )
+
+for (sec in sectores_sel_emae) {
+  p_emae_idx <- p_emae_idx %>%
+    add_trace(
+      y = df_emae_combinado[[sec]],
+      name = etiquetas_emae_sel[[sec]],
+      type = "scatter", mode = "lines",
+      line = list(width = 2)
+    )
+}
+
+p_emae_idx %>%
+  layout(
+    title = list(text = "<b>Tendencia del Índice EMAE por Sector y Nivel General (Base 2004)</b>", y = 0.98),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Índice (Base 2004 = 100)"),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = fecha_corte_emae_5a,
+    fecha_fin = max(df_emae_combinado$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Estimador Mensual de Actividad Económica (EMAE, Base 2004) y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Datos obtenidos directamente de los números índice mensuales originales (sin estacionalidad ajustada, Base 2004 = 100) publicados por INDEC, integrando la serie del EMAE nivel general con la apertura sectorial por letra de actividad.
+
+---
+
+### 2.2.2 Var. ia. Interanual del EMAE
+
+```{r plot_emae_sectores_ia}
+df_emae_ia_plot <- df_emae_combinado %>%
+  filter(!is.na(emae_original_var_interanual))
+
+p_emae_ia <- plot_ly(df_emae_ia_plot, x = ~indice_tiempo) %>%
+  add_trace(
+    y = ~emae_original_var_interanual,
+    name = "EMAE General",
+    type = "scatter", mode = "lines+markers",
+    line = list(color = "#0f172a", dash = "dash", width = 2.8),
+    marker = list(size = 4, color = "#0f172a")
+  )
+
+for (sec in sectores_sel_emae) {
+  col_ia <- paste0(sec, "_var_interanual")
+  p_emae_ia <- p_emae_ia %>%
+    add_trace(
+      y = df_emae_ia_plot[[col_ia]],
+      name = etiquetas_emae_sel[[sec]],
+      type = "scatter", mode = "lines",
+      line = list(width = 2)
+    )
+}
+
+p_emae_ia %>%
+  layout(
+    title = list(text = "<b>Variación Interanual del EMAE por Sector y General (%)</b>", y = 0.98),
+    xaxis = list(title = "Mes"),
+    yaxis = list(title = "Variación Interanual (%)", ticksuffix = "%"),
+    hovermode = "x unified",
+    shapes = list(linea_cero())
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2023-06-01"),
+    fecha_fin = max(df_emae_ia_plot$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Estimador Mensual de Actividad Económica (EMAE, Base 2004) y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Datos obtenidos calculando la tasa de variación porcentual interanual de cada índice sectorial y del nivel general respecto del mismo mes del año anterior: $\left(\frac{\text{Índice}_t}{\text{Índice}_{t-12}} - 1\right) \times 100$.
+
+---
+
+### 2.2.3 Ranking de Variación del EMAE
+
+```{r plot_emae_ranking_ramas}
+cols_niveles_emae_ramas <- c("emae_original", cols_sectoriales_emae)
+
+df_emae_ramas_ia_largo <- df_emae_combinado %>%
+  select(indice_tiempo, all_of(cols_niveles_emae_ramas)) %>%
+  pivot_longer(-indice_tiempo, names_to = "Rama_Raw", values_to = "Valor_Actual") %>%
+  group_by(Rama_Raw) %>%
+  arrange(indice_tiempo) %>%
+  mutate(
+    Valor_Prev = lag(Valor_Actual, 12),
+    Var_IA     = (Valor_Actual / Valor_Prev - 1) * 100
+  ) %>%
+  ungroup() %>%
+  filter(!is.na(Valor_Actual)) %>%
+  mutate(
+    Categoria = limpiar_nombre_categoria(Rama_Raw)
+  )
+
+crear_grafico_periodo_ia(
+  df_largo = df_emae_ramas_ia_largo,
+  col_fecha = "indice_tiempo",
+  col_cat = "Categoria",
+  col_nivel = "Valor_Actual",
+  col_valor_default = "Var_IA",
+  titulo_base = "Variación del EMAE por Rama de Actividad",
+  eje_x_titulo = "Variación Porcentual (%)",
+  sufijo_x = "%",
+  color_destacado = "EMAE Nivel General"
+)
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:**  Elaboración propia a partir de INDEC — Estimador Mensual de Actividad Económica (EMAE, apertura por letra de actividad, Base 2004).  
+> **Nota metodológica:** Datos obtenidos mediante el cociente porcentual entre el índice mensual original (Base 2004 = 100) del mes seleccionado ($t$) y el del período de comparación elegido ($t_0$, por defecto el mismo mes del año anterior $t-12$, o cualquier mes seleccionado manualmente como noviembre de 2023): $\left(\frac{\text{Índice}_t}{\text{Índice}_{t_0}} - 1\right) \times 100$, ordenados de mayor a menor variación.
+
+---
+
+## 2.3 Utilización de la Capacidad Instalada en la Industria (UCI)
+
+```{r procesamiento_uci}
+df_uci <- leer_input("uci_industrial_base2004.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+cols_niveles_uci <- setdiff(names(df_uci), "indice_tiempo")
+
+df_uci <- df_uci %>%
+  mutate(
+    across(
+      all_of(cols_niveles_uci),
+      list(
+        var_interanual   = ~(.x / lag(.x, 12) - 1) * 100,
+        var_intermensual = ~(.x / lag(.x, 1) - 1) * 100
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  )
+```
+
+### 2.3.1 Evolución del Nivel General de la UCI
+
+```{r plot_uci_linea}
+plot_ly(
+  df_uci,
+  x = ~indice_tiempo,
+  y = ~ucii_nivel_general,
+  type = "scatter",
+  mode = "lines+markers",
+  line = list(color = "#d97706", width = 2.5),
+  marker = list(size = 5),
+  hovertemplate = "<b>%{x|%Y-%m}</b><br>UCI General: %{y:.1f}%<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Tendencia del Nivel General de Utilización de la Capacidad Instalada (UCI)</b>", y = 0.97),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Nivel General UCI (%)", ticksuffix = "%")
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_uci$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = FALSE,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC (Utilización de la Capacidad Instalada en la Industria).  
+> **Nota metodológica:** Dato obtenido directamente del indicador mensual del Nivel General de la Encuesta Cualitativa Industrial (INDEC), expresado como el cociente porcentual entre la producción efectiva y la capacidad máxima instalada del sector manufacturero.
+
+---
+
+### 2.3.2 Niveles de UCI por Rama Industrial
+
+```{r plot_uci_ramas_comparativo}
+df_uci_ramas_largo <- df_uci %>%
+  select(indice_tiempo, all_of(cols_niveles_uci)) %>%
+  pivot_longer(-indice_tiempo, names_to = "Rama_Raw", values_to = "Valor_Actual") %>%
+  group_by(Rama_Raw) %>%
+  arrange(indice_tiempo) %>%
+  mutate(
+    Valor_Prev = lag(Valor_Actual, 12),
+    Var_IA     = Valor_Actual - Valor_Prev
+  ) %>%
+  ungroup() %>%
+  filter(!is.na(Valor_Actual)) %>%
+  mutate(
+    Categoria = limpiar_nombre_categoria(Rama_Raw)
+  )
+
+crear_grafico_periodo_ia(
+  df_largo = df_uci_ramas_largo,
+  col_fecha = "indice_tiempo",
+  col_cat = "Categoria",
+  col_nivel = "Valor_Actual",
+  col_valor_default = "Valor_Actual",
+  titulo_base = "Utilización de la Capacidad Instalada por Rama",
+  eje_x_titulo = "Nivel de Utilización (%)",
+  sufijo_x = "%",
+  modo_comparativo_doble = TRUE,
+  etiqueta_actual = "Período seleccionado",
+  etiqueta_prev = "Período de comparación"
+)
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** INDEC — Utilización de la Capacidad Instalada en la Industria (apertura por bloque sectorial).  
+> **Elaboración:** Elaboración propia a partir de la fuente citada.  
+> **Nota metodológica:** Datos obtenidos emparejando el porcentaje de utilización de cada bloque industrial en el mes seleccionado ($t$) con el valor observado en el período de comparación ($t_0$, por defecto 12 meses antes $t-12$, o cualquier mes seleccionado manualmente), calculando su diferencia absoluta en puntos porcentuales ($\text{UCI}_t - \text{UCI}_{t_0}$).
+
+---
+
+### 2.3.3 Variación Interanual de la UCI (%)
+
+```{r plot_uci_ia_serie}
+df_uci_ia_plot <- df_uci %>% filter(!is.na(ucii_nivel_general_var_interanual))
+
+plot_ly(
+  df_uci_ia_plot,
+  x = ~indice_tiempo,
+  y = ~ucii_nivel_general_var_interanual,
+  type = "bar",
+  marker = list(color = ifelse(df_uci_ia_plot$ucii_nivel_general_var_interanual >= 0, "#2a9d8f", "#e63946")),
+  hovertemplate = "<b>%{x|%Y-%m}</b><br>Var. IA UCI: %{y:+.2f}%<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Variación Interanual del Nivel General de la UCI (%)</b>", y = 0.97),
+    xaxis = list(title = "Mes"),
+    yaxis = list(title = "Variación Interanual (%)", ticksuffix = "%"),
+    shapes = list(linea_cero())
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = max(df_uci_ia_plot$indice_tiempo, na.rm = TRUE) - lubridate::years(4),
+    fecha_fin = max(df_uci_ia_plot$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = FALSE,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Utilización de la Capacidad Instalada en la Industria.  
+> **Nota metodológica:** Dato obtenido calculando la variación porcentual relativa del indicador general de la UCI respecto del mismo mes del año previo: $\left(\frac{\text{UCI}_t}{\text{UCI}_{t-12}} - 1\right) \times 100$.
+
+---
+
+# 3. Precios: IPC y SIPIM
+
+```{r procesamiento_precios}
+df_ipc_gral_region <- leer_input("ipc_general_region.csv") %>%
+  mutate(
+    indice_tiempo = as.Date(indice_tiempo),
+    ipc_ng_nacional_tasa_variacion_mensual = ipc_ng_nacional_tasa_variacion_mensual * 100,
+    ipc_ng_nacional_var_interanual = (ipc_ng_nacional / lag(ipc_ng_nacional, 12) - 1) * 100
+  ) %>%
+  arrange(indice_tiempo)
+
+df_ipc_rubro_region <- leer_input("ipc_rubro_region.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+cols_rubros <- setdiff(names(df_ipc_rubro_region), "indice_tiempo")
+df_ipc_rubro_region <- df_ipc_rubro_region %>%
+  mutate(
+    across(
+      all_of(cols_rubros),
+      list(
+        var_mensual    = ~(.x / lag(.x, 1) - 1) * 100,
+        var_interanual = ~(.x / lag(.x, 12) - 1) * 100
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  )
+
+df_ipc_cat_region <- leer_input("ipc_categorias_region.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+cats_especiales <- intersect(
+  c("ipc_nivel_general_nacional", "ipc_estacionales_nacional", "ipc_nucleo_nacional", "ipc_regulados_nacional"),
+  names(df_ipc_cat_region)
+)
+df_ipc_cat_region <- df_ipc_cat_region %>%
+  mutate(
+    across(
+      all_of(cats_especiales),
+      list(var_interanual = ~(.x / lag(.x, 12) - 1) * 100),
+      .names = "{.col}_{.fn}"
+    )
+  )
+
+df_sipim_gral <- leer_input("sipim_general.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+```
+
+## 3.1 Variación Mensual del IPC General
+
+```{r plot_ipc_mensual}
+plot_ly(
+  df_ipc_gral_region,
+  x = ~indice_tiempo,
+  y = ~ipc_ng_nacional_tasa_variacion_mensual,
+  type = "scatter",
+  mode = "lines+markers",
+  line = list(color = "#dc2626", width = 2.5),
+  marker = list(size = 5, color = "white", line = list(color = "#dc2626", width = 2)),
+  hovertemplate = "<b>%{x|%Y-%m}</b><br>IPC Mensual: %{y:.2f}%<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Variación Mensual del IPC General Nacional (%)</b>", y = 0.97),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Variación Mensual (%)", ticksuffix = "%")
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_ipc_gral_region$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = FALSE,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Índice de Precios al Consumidor (IPC) con cobertura nacional (Base Diciembre 2016 = 100).  
+> **Nota metodológica:** Dato obtenido a partir de la tasa de variación mensual publicada por INDEC para el Nivel General del IPC Nacional (escalada a porcentaje), equivalente a $\left(\frac{\text{IPC}_t}{\text{IPC}_{t-1}} - 1\right) \times 100$.
+
+---
+
+## 3.2 Variación del IPC por Rubro
+
+```{r plot_ipc_rubros_mensual}
+cols_idx_rubros_nac <- cols_rubros[grepl("nacional", cols_rubros)]
+
+df_rubros_largo <- df_ipc_rubro_region %>%
+  select(indice_tiempo, all_of(cols_idx_rubros_nac)) %>%
+  pivot_longer(-indice_tiempo, names_to = "Rubro_Raw", values_to = "Valor_Actual") %>%
+  group_by(Rubro_Raw) %>%
+  arrange(indice_tiempo) %>%
+  mutate(
+    Valor_Mes_Ant = lag(Valor_Actual, 1),
+    Valor_Prev    = lag(Valor_Actual, 12),
+    Var_Mensual   = (Valor_Actual / Valor_Mes_Ant - 1) * 100,
+    Var_IA        = (Valor_Actual / Valor_Prev - 1) * 100
+  ) %>%
+  ungroup() %>%
+  mutate(
+    Categoria = limpiar_nombre_categoria(Rubro_Raw)
+  )
+
+crear_grafico_periodo_ia(
+  df_largo = df_rubros_largo %>% filter(!is.na(Var_Mensual)),
+  col_fecha = "indice_tiempo",
+  col_cat = "Categoria",
+  col_nivel = "Valor_Actual",
+  col_valor_default = "Var_Mensual",
+  titulo_base = "Variación Mensual del IPC por Rubro - Nivel Nacional",
+  eje_x_titulo = "Variación Mensual (%)",
+  sufijo_x = "%",
+  solo_intermensual = TRUE
+)
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Índice de Precios al Consumidor (IPC) por divisiones COICOP, Nivel Nacional (Base Dic-2016 = 100).  
+> **Nota metodológica:** Datos obtenidos calculando la variación porcentual mensual $\left(\frac{\text{Índice}_t}{\text{Índice}_{t-1}} - 1\right) \times 100$ a partir de los números índice por división COICOP del IPC Nacional (Base Diciembre 2016 = 100).
+
+---
+
+```{r plot_ipc_rubros_interanual}
+df_gral_como_rubro <- df_ipc_gral_region %>%
+  transmute(
+    indice_tiempo,
+    Categoria = "Nivel General",
+    Valor_Actual = ipc_ng_nacional,
+    Valor_Prev = lag(ipc_ng_nacional, 12),
+    Var_IA = ipc_ng_nacional_var_interanual
+  )
+
+df_rubros_ia_completo <- df_rubros_largo %>%
+  select(indice_tiempo, Categoria, Valor_Actual, Valor_Prev, Var_IA) %>%
+  bind_rows(df_gral_como_rubro) %>%
+  filter(!is.na(Valor_Actual))
+
+crear_grafico_periodo_ia(
+  df_largo = df_rubros_ia_completo,
+  col_fecha = "indice_tiempo",
+  col_cat = "Categoria",
+  col_nivel = "Valor_Actual",
+  col_valor_default = "Var_IA",
+  titulo_base = "Inflación del IPC por Rubro - Nivel Nacional",
+  eje_x_titulo = "Variación Porcentual (%)",
+  sufijo_x = "%",
+  color_destacado = "Nivel General"
+)
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir del INDEC — Índice de Precios al Consumidor (IPC) por divisiones y Nivel General Nacional (Base Dic-2016 = 100).  
+> **Nota metodológica:** Datos obtenidos calculando la variación porcentual $\left(\frac{\text{Índice}_t}{\text{Índice}_{t_0}} - 1\right) \times 100$ entre el mes evaluado ($t$) y el período de comparación seleccionado ($t_0$, por defecto 12 meses atrás $t-12$, o cualquier mes seleccionado manualmente) sobre los índices por división del IPC Nacional y el Nivel General (destacado en violeta).
+
+---
+
+## 3.3 Inflación por Categoría Especial (Núcleo, Regulados, Estacionales)
+
+```{r plot_ipc_categorias}
+nombres_cats <- c(
+  "ipc_nivel_general_nacional" = "Nivel General",
+  "ipc_estacionales_nacional"  = "Productos Estacionales",
+  "ipc_nucleo_nacional"        = "Núcleo",
+  "ipc_regulados_nacional"     = "Productos Regulados"
+)
+
+df_cats_largo <- df_ipc_cat_region %>%
+  select(indice_tiempo, all_of(cats_especiales)) %>%
+  pivot_longer(-indice_tiempo, names_to = "Cat_Raw", values_to = "Valor_Actual") %>%
+  group_by(Cat_Raw) %>%
+  arrange(indice_tiempo) %>%
+  mutate(
+    Valor_Prev = lag(Valor_Actual, 12),
+    Var_IA     = (Valor_Actual / Valor_Prev - 1) * 100
+  ) %>%
+  ungroup() %>%
+  filter(!is.na(Valor_Actual)) %>%
+  mutate(Categoria = recode(Cat_Raw, !!!nombres_cats))
+
+crear_grafico_periodo_ia(
+  df_largo = df_cats_largo,
+  col_fecha = "indice_tiempo",
+  col_cat = "Categoria",
+  col_nivel = "Valor_Actual",
+  col_valor_default = "Var_IA",
+  titulo_base = "Inflación por Categoría Especial - Nivel Nacional",
+  eje_x_titulo = "Variación Porcentual (%)",
+  sufijo_x = "%",
+  color_destacado = "Nivel General"
+)
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** INDEC — Índice de Precios al Consumidor (IPC), apertura por categorías (Núcleo, Estacionales y Regulados).  
+> **Elaboración:** Elaboración propia a partir de la fuente citada.  
+> **Nota metodológica:** Datos obtenidos calculando la tasa de variación porcentual $\left(\frac{\text{Índice}_t}{\text{Índice}_{t_0}} - 1\right) \times 100$ entre el mes evaluado ($t$) y el período base seleccionado ($t_0$, por defecto interanual $t-12$, o comparación manual contra hitos históricos) sobre los índices nacionales de las categorías especiales del IPC.
+
+---
+
+# 4. Empleo, Salarios y Pobreza
+
+## 4.1 Mercado de Trabajo
+
+```{r procesamiento_mercado_trabajo}
+df_mercado_trabajo <- leer_input("mercado_trabajo.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+cols_eph_pct <- intersect(
+  c(
+    "eph_continua_actividad_total",
+    "eph_continua_empleo_total",
+    "eph_continua_desocupacion_total",
+    "eph_continua_subocupacion_total",
+    "eph_continua_subocupacion_total_demandante"
+  ),
+  names(df_mercado_trabajo)
+)
+
+for (col in cols_eph_pct) {
+  if (max(df_mercado_trabajo[[col]], na.rm = TRUE) < 2) {
+    df_mercado_trabajo[[col]] <- df_mercado_trabajo[[col]] * 100
+  }
+}
+
+etiquetas_eph <- c(
+  "eph_continua_actividad_total" = "Tasa de Actividad",
+  "eph_continua_empleo_total" = "Tasa de Empleo",
+  "eph_continua_desocupacion_total" = "Tasa de Desocupación",
+  "eph_continua_subocupacion_total" = "Tasa de Subocupación",
+  "eph_continua_subocupacion_total_demandante" = "Subocupación Demandante"
+)
+
+p_eph <- plot_ly(df_mercado_trabajo, x = ~indice_tiempo)
+for (col in cols_eph_pct) {
+  p_eph <- p_eph %>%
+    add_trace(
+      y = df_mercado_trabajo[[col]],
+      name = etiquetas_eph[[col]],
+      type = "scatter", mode = "lines+markers",
+      marker = list(size = 4)
+    )
+}
+
+p_eph %>%
+  layout(
+    title = list(text = "<b>Evolución de las Tasas del Mercado de Trabajo (EPH - INDEC)</b>", y = 0.98),
+    xaxis = list(title = "Trimestre"),
+    yaxis = list(title = "Porcentaje (%)", ticksuffix = "%"),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2016-01-01"),
+    fecha_fin = max(df_mercado_trabajo$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "trimestral",
+    tiene_leyenda = TRUE,
+    altura = 560,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Encuesta Permanente de Hogares (EPH Continua, total 31 aglomerados urbanos).  
+> **Nota metodológica:** Datos obtenidos de los microdatos y cuadros trimestrales de la EPH Continua (31 aglomerados urbanos), expresados en porcentaje: Actividad y Empleo se miden sobre la población total, mientras que Desocupación y Subocupación se calculan sobre la Población Económicamente Activa (PEA).
+
+---
+
+## 4.2 Empleo Registrado por Modalidad Ocupacional (SIPA)
+
+```{r procesamiento_empleo_modalidad}
+df_empleo <- leer_input("empleo_modalidad.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+vars_modalidad_se <- intersect(
+  c(
+    "asalariados_priv_sin_estac",
+    "asalariados_pub_sin_estac",
+    "asalariados_casas_particulares_sin_estac",
+    "independientes_autonomos_sin_estac",
+    "independientes_monotributo_sin_estac",
+    "independientes_monotributo_social_sin_estac"
+  ),
+  names(df_empleo)
+)
+
+mapeo_modalidad <- c(
+  "asalariados_priv_sin_estac" = "Asalariados Privados",
+  "asalariados_pub_sin_estac" = "Asalariados Públicos",
+  "asalariados_casas_particulares_sin_estac" = "Casas Particulares",
+  "independientes_autonomos_sin_estac" = "Autónomos",
+  "independientes_monotributo_sin_estac" = "Monotributistas",
+  "independientes_monotributo_social_sin_estac" = "Monotributo Social"
+)
+
+p_mod <- plot_ly(df_empleo, x = ~indice_tiempo)
+for (v in vars_modalidad_se) {
+  p_mod <- p_mod %>%
+    add_trace(
+      y = df_empleo[[v]],
+      name = mapeo_modalidad[[v]],
+      type = "scatter", mode = "lines",
+      line = list(width = 2.5)
+    )
+}
+
+p_mod %>%
+  layout(
+    title = list(text = "<b>Evolución de Categorías Ocupacionales sin Estacionalidad (SIPA)</b>", y = 0.98),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Miles de Personas", tickformat = ",.0f"),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_empleo$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de Secretaría de Trabajo, Empleo y Seguridad Social — Sistema Integrado Previsional Argentino (SIPA) y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Datos obtenidos de los registros administrativos mensuales del SIPA (series desestacionalizadas por la Secretaría de Trabajo), expresados en miles de trabajadores registrados según modalidad ocupacional.
+
+---
+
+```{r plot_empleo_modalidad_ia}
+df_empleo_mod_largo <- df_empleo %>%
+  select(indice_tiempo, all_of(vars_modalidad_se)) %>%
+  pivot_longer(-indice_tiempo, names_to = "Mod_Raw", values_to = "Valor_Actual") %>%
+  group_by(Mod_Raw) %>%
+  arrange(indice_tiempo) %>%
+  mutate(
+    Valor_Prev = lag(Valor_Actual, 12),
+    Var_IA     = (Valor_Actual / Valor_Prev - 1) * 100
+  ) %>%
+  ungroup() %>%
+  filter(!is.na(Valor_Actual)) %>%
+  mutate(Categoria = recode(Mod_Raw, !!!mapeo_modalidad))
+
+crear_grafico_periodo_ia(
+  df_largo = df_empleo_mod_largo,
+  col_fecha = "indice_tiempo",
+  col_cat = "Categoria",
+  col_nivel = "Valor_Actual",
+  col_valor_default = "Var_IA",
+  titulo_base = "Variación del Empleo Registrado sin Estacionalidad por Modalidad",
+  eje_x_titulo = "Variación Porcentual (%)",
+  sufijo_x = "%"
+)
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de Secretaría de Trabajo, Empleo y Seguridad Social (SIPA) y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Datos obtenidos calculando la tasa de variación porcentual $\left(\frac{\text{Empleo}_t}{\text{Empleo}_{t_0}} - 1\right) \times 100$ entre el mes evaluado ($t$) y el período base seleccionado ($t_0$, por defecto interanual $t-12$, o selección manual de hitos temporales) sobre las series mensuales desestacionalizadas de cada modalidad ocupacional del SIPA.
+
+---
+
+## 4.3 Dotación de Empleo Público (APN, Empresas y Sociedades)
+
+Se lee directamente el libro oficial **`Input/dotacion_empleo.xlsx`** (hojas `serie  cuadro 1` y `serie cuadro 2 y 3 `), parseando los encabezados mixtos de fechas y etiquetas imputadas (`"(i)"`), limpiando notas al pie y transformando la serie de formato ancho a formato largo listo para análisis y exportación.
+
+```{r procesamiento_dotacion_apn}
+parsear_fecha_dotacion <- function(vec_raw) {
+  meses_es <- c(
+    "ene" = 1, "feb" = 2, "mar" = 3, "abr" = 4, "may" = 5, "jun" = 6,
+    "jul" = 7, "ago" = 8, "sep" = 9, "sept" = 9, "oct" = 10, "nov" = 11, "dic" = 12
+  )
+  vapply(vec_raw, function(x) {
+    s <- trimws(as.character(x))
+    if (is.na(s) || s == "" || s == "NA") return(NA_character_)
+    if (grepl("^[0-9]+(\\.[0-9]+)?$", s)) {
+      d <- as.Date(as.numeric(s), origin = "1899-12-30")
+      return(format(lubridate::floor_date(d, "month"), "%Y-%m-%d"))
+    }
+    if (grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}", s)) {
+      d <- as.Date(substr(s, 1, 10))
+      return(format(lubridate::floor_date(d, "month"), "%Y-%m-%d"))
+    }
+    s_clean <- tolower(gsub("\\(i\\)", "", s))
+    s_clean <- trimws(s_clean)
+    m <- regmatches(s_clean, regexec("^([a-z]+)[- /]([0-9]{2,4})$", s_clean))[[1]]
+    if (length(m) == 3 && m[2] %in% names(meses_es)) {
+      mes_num <- meses_es[[m[2]]]
+      anio_num <- as.integer(m[3])
+      if (anio_num < 100) anio_num <- 2000L + anio_num
+      return(sprintf("%04d-%02d-01", anio_num, mes_num))
+    }
+    return(NA_character_)
+  }, character(1))
+}
+
+procesar_dotacion_empleo <- function() {
+  ruta_xlsx <- file.path(input_dir, "dotacion_empleo.xlsx")
+  if (!file.exists(ruta_xlsx)) {
+    warning("No se encontró dotacion_empleo.xlsx en Input/")
+    return(list(cuadro1 = NULL, detalle = NULL))
+  }
+
+  hojas <- readxl::excel_sheets(ruta_xlsx)
+
+  hoja_c1 <- hojas[grepl("cuadro 1", hojas, ignore.case = TRUE)][1]
+  raw_c1 <- readxl::read_excel(ruta_xlsx, sheet = hoja_c1, skip = 3, col_names = FALSE, col_types = "text")
+
+  encabezados_raw <- as.character(raw_c1[1, -1])
+  fechas_parsed   <- parsear_fecha_dotacion(encabezados_raw)
+  es_imputado_vec <- grepl("\\(i\\)", encabezados_raw, ignore.case = TRUE)
+
+  cols_validas <- which(!is.na(fechas_parsed))
+  nombres_cols <- c("Estructura_Organizativa", fechas_parsed[cols_validas])
+
+  df_c1_ancho <- raw_c1[-1, c(1, cols_validas + 1)]
+  names(df_c1_ancho) <- nombres_cols
+
+  categorias_validas <- c(
+    "Total",
+    "Administración pública nacional",
+    "Administración centralizada",
+    "Administración descentralizada",
+    "Administración desconcentrada",
+    "Otros entes",
+    "Empresas y sociedades"
+  )
+
+  df_c1_ancho <- df_c1_ancho %>%
+    mutate(Estructura_Organizativa = trimws(Estructura_Organizativa)) %>%
+    filter(Estructura_Organizativa %in% categorias_validas)
+
+  mapa_imputacion <- tibble(
+    Fecha = as.Date(fechas_parsed[cols_validas]),
+    Es_Imputado = es_imputado_vec[cols_validas]
+  )
+
+  df_c1_largo <- df_c1_ancho %>%
+    pivot_longer(-Estructura_Organizativa, names_to = "Fecha_Str", values_to = "Dotacion_Raw") %>%
+    mutate(
+      Fecha = as.Date(Fecha_Str),
+      Dotacion_Clean = na_if(trimws(Dotacion_Raw), "///"),
+      Dotacion_Total = suppressWarnings(as.numeric(Dotacion_Clean))
+    ) %>%
+    left_join(mapa_imputacion, by = "Fecha") %>%
+    select(Fecha, Estructura_Organizativa, Dotacion_Total, Es_Imputado) %>%
+    arrange(Estructura_Organizativa, Fecha)
+
+  hoja_c23 <- hojas[grepl("cuadro 2", hojas, ignore.case = TRUE)][1]
+  df_detalle_largo <- NULL
+  if (!is.na(hoja_c23)) {
+    raw_c23 <- readxl::read_excel(ruta_xlsx, sheet = hoja_c23, skip = 2, col_names = FALSE, col_types = "text")
+    enc_c23 <- as.character(raw_c23[1, -(1:2)])
+    fechas_c23 <- parsear_fecha_dotacion(enc_c23)
+    cols_v23 <- which(!is.na(fechas_c23))
+
+    df_c23_ancho <- raw_c23[-1, c(1, 2, cols_v23 + 2)]
+    names(df_c23_ancho) <- c("Estructura_Organizativa", "Entidad", fechas_c23[cols_v23])
+
+    df_detalle_largo <- df_c23_ancho %>%
+      mutate(
+        Estructura_Organizativa = trimws(Estructura_Organizativa),
+        Entidad = trimws(Entidad)
+      ) %>%
+      filter(
+        !is.na(Estructura_Organizativa),
+        !is.na(Entidad),
+        !grepl("^\\(|^Nota:|^Fuente:", Estructura_Organizativa)
+      ) %>%
+      pivot_longer(-(1:2), names_to = "Fecha_Str", values_to = "Dotacion_Raw") %>%
+      mutate(
+        Fecha = as.Date(Fecha_Str),
+        Dotacion_Total = suppressWarnings(as.numeric(na_if(trimws(Dotacion_Raw), "///")))
+      ) %>%
+      select(Fecha, Estructura_Organizativa, Entidad, Dotacion_Total) %>%
+      arrange(Estructura_Organizativa, Entidad, Fecha)
+  }
+
+  return(list(cuadro1 = df_c1_largo, detalle = df_detalle_largo))
+}
+
+res_dotacion <- procesar_dotacion_empleo()
+df_dotacion_empleo <- res_dotacion$cuadro1
+df_dotacion_detalle <- res_dotacion$detalle
+```
+
+```{r plot_dotacion_apn}
+if (!is.null(df_dotacion_empleo) && nrow(df_dotacion_empleo) > 0) {
+  cats_apn_principales <- c("Total", "Administración pública nacional", "Empresas y sociedades")
+  
+  df_apn_filt <- df_dotacion_empleo %>%
+    filter(Estructura_Organizativa %in% cats_apn_principales, !is.na(Dotacion_Total)) %>%
+    arrange(Fecha)
+  
+  plot_ly(
+    df_apn_filt,
+    x = ~Fecha,
+    y = ~Dotacion_Total,
+    color = ~Estructura_Organizativa,
+    colors = c(
+      "Total" = "#0f172a",
+      "Administración pública nacional" = "#0b4f6c",
+      "Empresas y sociedades" = "#d97706"
+    ),
+    type = "scatter",
+    mode = "lines+markers",
+    marker = list(size = 4.5),
+    hovertemplate = "<b>%{x|%Y-%m}</b><br>%{fullData.name}: %{y:,.0f} personas<extra></extra>"
+  ) %>%
+    layout(
+      title = list(text = "<b>Evolución de la Dotación de Empleo Público Nacional (INDEC)</b>", y = 0.98),
+      xaxis = list(title = "Fecha"),
+      yaxis = list(title = "Dotación (Personas)", tickformat = ",.0f"),
+      hovermode = "x unified"
+    ) %>%
+    aplicar_filtro_fechas(
+      fecha_inicio = min(df_apn_filt$Fecha, na.rm = TRUE),
+      fecha_fin = max(df_apn_filt$Fecha, na.rm = TRUE),
+      formato_tick = "%Y-%m",
+      frecuencia = "mensual",
+      tiene_leyenda = TRUE,
+      altura = 560
+    )
+}
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC y Ministerio de Desregulación y Transformación del Estado — Dotación de Personal de la Administración Pública Nacional, Empresas y Sociedades.  
+> **Nota metodológica:** Datos obtenidos mediante la extracción y normalización en formato largo de la hoja `serie cuadro 1` del libro oficial `dotacion_empleo.xlsx`, consolidando los puestos ocupados mensuales de la Administración Pública Nacional y de Empresas y Sociedades del Estado.
+
+---
+
+```{r plot_dotacion_subestructuras_ia}
+if (!is.null(df_dotacion_empleo) && nrow(df_dotacion_empleo) > 0) {
+  sub_cats_apn <- c(
+    "Administración centralizada",
+    "Administración descentralizada",
+    "Administración desconcentrada",
+    "Otros entes",
+    "Empresas y sociedades",
+    "Total"
+  )
+
+  df_dotacion_ia <- df_dotacion_empleo %>%
+    filter(Estructura_Organizativa %in% sub_cats_apn, !is.na(Dotacion_Total)) %>%
+    group_by(Estructura_Organizativa) %>%
+    arrange(Fecha) %>%
+    mutate(
+      Valor_Prev = lag(Dotacion_Total, 12),
+      Var_IA = (Dotacion_Total / Valor_Prev - 1) * 100
+    ) %>%
+    ungroup() %>%
+    rename(
+      indice_tiempo = Fecha,
+      Categoria = Estructura_Organizativa,
+      Valor_Actual = Dotacion_Total
+    )
+
+  crear_grafico_periodo_ia(
+    df_largo = df_dotacion_ia,
+    col_fecha = "indice_tiempo",
+    col_cat = "Categoria",
+    col_nivel = "Valor_Actual",
+    col_valor_default = "Var_IA",
+    titulo_base = "Variación de la Dotación Pública por Estructura",
+    eje_x_titulo = "Variación Porcentual (%)",
+    sufijo_x = "%",
+    color_destacado = "Total"
+  )
+}
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC y Ministerio de Desregulación y Transformación del Estado — Serie Cuadro 1 (`dotacion_empleo.xlsx`).  
+> **Nota metodológica:** Datos obtenidos calculando la variación porcentual $\left(\frac{\text{Dotación}_t}{\text{Dotación}_{t_0}} - 1\right) \times 100$ entre el período seleccionado ($t$) y el mes de referencia elegido ($t_0$, por defecto interanual $t-12$, o selección manual para analizar ciclos administrativos) a partir de las series mensuales de puestos ocupados por estructura organizativa.
+
+---
+
+## 4.4 Asalariados Privados Registrados (Desestacionalizado)
+
+```{r plot_asalariados_privados}
+df_asalariados_privados <- leer_input("asalariados_privados.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+if ("total_sin_est" %in% names(df_asalariados_privados)) {
+  plot_ly(
+    df_asalariados_privados,
+    x = ~indice_tiempo,
+    y = ~total_sin_est,
+    type = "scatter",
+    mode = "lines",
+    line = list(color = "#1e3a8a", width = 2.5),
+    hovertemplate = "<b>%{x|%Y-%m}</b><br>Asalariados Privados: %{y:,.1f} mil<extra></extra>"
+  ) %>%
+    layout(
+      title = list(text = "<b>Evolución del Total de Empleo Asalariado Privado Registrado (Sin Estacionalidad)</b>", y = 0.97),
+      xaxis = list(title = "Fecha"),
+      yaxis = list(title = "Miles de Empleados", tickformat = ",.0f")
+    ) %>%
+    aplicar_filtro_fechas(
+      fecha_inicio = as.Date("2018-01-01"),
+      fecha_fin = max(df_asalariados_privados$indice_tiempo, na.rm = TRUE),
+      formato_tick = "%Y-%m",
+      frecuencia = "mensual",
+      tiene_leyenda = FALSE
+    )
+}
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de Secretaría de Trabajo, Empleo y Seguridad Social (SIPA) y Ministerio de Economía (`datos.gob.ar`).  
+
+> **Nota metodológica:** Dato obtenido directamente de la serie mensual desestacionalizada del total de asalariados registrados del sector privado (SIPA), expresado en miles de puestos de trabajo.
+
+---
+
+## 4.5 Índice de Salarios Reales
+
+```{r procesamiento_salarios_reales}
+df_indice_salarios <- leer_input("indice_salarios.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+vars_salarios <- setdiff(names(df_indice_salarios), "indice_tiempo")
+
+df_salarios_ipc <- df_indice_salarios %>%
+  inner_join(df_ipc_gral_region %>% select(indice_tiempo, ipc_ng_nacional), by = "indice_tiempo") %>%
+  arrange(indice_tiempo)
+
+ipc_base_val <- df_salarios_ipc %>%
+  filter(indice_tiempo == as.Date("2016-12-01")) %>%
+  pull(ipc_ng_nacional)
+
+if (length(ipc_base_val) == 0) ipc_base_val <- first(df_salarios_ipc$ipc_ng_nacional)
+
+df_salarios_ipc <- df_salarios_ipc %>%
+  mutate(
+    factor_ajuste_ipc = ipc_base_val[1] / ipc_ng_nacional,
+    across(all_of(vars_salarios), ~.x * factor_ajuste_ipc, .names = "{.col}_real")
+  )
+
+nombres_salarios <- c(
+  "indice_salarios" = "Salario General",
+  "indice_salarios_registrado" = "Salario Registrado",
+  "indice_salarios_registrado_sector_privado" = "Privado Registrado",
+  "indice_salarios_registrado_sector_publico" = "Público Registrado",
+  "indice_salarios_no_registrado_sector_privado" = "Privado No Registrado"
+)
+
+p_sal <- plot_ly(df_salarios_ipc, x = ~indice_tiempo)
+for (v in intersect(names(nombres_salarios), vars_salarios)) {
+  p_sal <- p_sal %>%
+    add_trace(
+      y = df_salarios_ipc[[paste0(v, "_real")]],
+      name = nombres_salarios[[v]],
+      type = "scatter", mode = "lines",
+      line = list(width = 2.3)
+    )
+}
+
+p_sal %>%
+  layout(
+    title = list(text = "<b>Evolución del Salario Real por Categoría (Ajustado por IPC, Base Dic-2016)</b>", y = 0.98),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Índice Salario Real (Base Dic-2016 = 100)"),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2017-01-01"),
+    fecha_fin = max(df_salarios_ipc$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Índice de Salarios (Base Octubre 2016) e Índice de Precios al Consumidor Nacional (Base Diciembre 2016). 
+> **Nota metodológica:** Datos obtenidos deflactando cada serie nominal del Índice de Salarios (INDEC) por el Nivel General del IPC Nacional y reescalando el cociente a Base Diciembre 2016 = 100 mediante la fórmula: $\left(\frac{\text{IS}_t}{\text{IPC}_t}\right) \times \text{IPC}_{\text{Dic-2016}}$.
+
+### 4.5.1 Salarios Reales en Niveles Relativos (Reescalamiento según EPH)
+
+Cabría realizar un ajuste al índice en el futuro para que se reflejen de manera directa la relación entre los niveles de salarios de distintos sectores, esto es, identificar a través de la EPH los valores nominales de los salarios registrados privados, públicos y privados no registrado para obtener un proxy de la relación entre los mismos. De manera que, por ejemplo, si el salario del empleo privado registrado representa 100 y el público sea un 80 respecto de aquel y el privado no registrado un 70. Sería un número índice más fiel a la escalas relativas de los salarios, debido a que en el índice actual todos los salarios parten de dic-2016=100 lo que sólo permite ver su evolución absoluta pero no relativa.
+
+```{r procesamiento_salarios_reales_relativos, message=FALSE, warning=FALSE}
+library(eph)
+
+# 1. Descarga de microdatos de la EPH (4to trimestre de 2016 - Base Individual)
+eph_2016_t4 <- get_microdata(
+  year = 2016,
+  period = 4,
+  type = "individual"
+)
+
+# 2. Estimación del ingreso promedio de la ocupación principal (P21) por segmento
+# Se filtran ocupados (ESTADO == 1), asalariados (CAT_OCUP == 3) con ingreso positivo
+relaciones_eph <- eph_2016_t4 %>%
+  filter(ESTADO == 1, CAT_OCUP == 3, P21 > 0) %>%
+  mutate(
+    categoria = case_when(
+      PP04A == 2 & PP07H == 1 ~ "indice_salarios_registrado_sector_privado",
+      PP04A == 1              ~ "indice_salarios_registrado_sector_publico",
+      PP04A == 2 & PP07H == 2 ~ "indice_salarios_no_registrado_sector_privado",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(categoria)) %>%
+  group_by(categoria) %>%
+  summarise(
+    salario_promedio_eph = weighted.mean(P21, w = PONDIIO, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Extraemos el salario promedio del sector privado registrado como referencia (= 100)
+ref_priv_reg <- relaciones_eph %>%
+  filter(categoria == "indice_salarios_registrado_sector_privado") %>%
+  pull(salario_promedio_eph)
+
+factores_relativos <- relaciones_eph %>%
+  mutate(factor_eph = (salario_promedio_eph / ref_priv_reg) * 100) %>%
+  select(categoria, factor_eph) %>%
+  deframe()
+
+# 3. Reescalamiento de las series reales a la estructura relativa de Dic-2016
+# Primero llevamos cada serie real a base estricta Dic-2016 = 100 y luego multiplicamos por el factor EPH
+vars_desagregadas <- names(factores_relativos)
+
+df_salarios_relativos <- df_salarios_ipc %>%
+  mutate(
+    across(
+      all_of(paste0(vars_desagregadas, "_real")),
+      ~ {
+        var_base <- sub("_real$", "", cur_column())
+        val_dic16 <- .x[indice_tiempo == as.Date("2016-12-01")][1]
+        if (is.na(val_dic16)) val_dic16 <- first(.x)
+        (.x / val_dic16) * factores_relativos[[var_base]]
+      },
+      .names = "{.col}_rel"
+    )
+  )
+
+# 4. Visualización en Plotly manteniendo el formato del informe
+nombres_relativos <- c(
+  "indice_salarios_registrado_sector_privado" = "Privado Registrado (Base = 100)",
+  "indice_salarios_registrado_sector_publico" = "Público Registrado",
+  "indice_salarios_no_registrado_sector_privado" = "Privado No Registrado"
+)
+
+p_sal_rel <- plot_ly(df_salarios_relativos, x = ~indice_tiempo)
+
+for (v in vars_desagregadas) {
+  p_sal_rel <- p_sal_rel %>%
+    add_trace(
+      y = df_salarios_relativos[[paste0(v, "_real_rel")]],
+      name = nombres_relativos[[v]],
+      type = "scatter", mode = "lines",
+      line = list(width = 2.3)
+    )
+}
+
+p_sal_rel %>%
+  layout(
+    title = list(text = "<b>Evolución del Salario Real por Segmento y Brecha Relativa (Base Priv. Reg. Dic-2016 = 100)</b>", y = 0.98),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Índice Salario Real Relativo (Priv. Reg. Dic-2016 = 100)"),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2017-01-01"),
+    fecha_fin = max(df_salarios_relativos$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Índice de Salarios, Índice de Precios al Consumidor Nacional (IPC) y microdatos de la Encuesta Permanente de Hogares (EPH, 4° trimestre de 2016).
+> **Nota metodológica:** Dado que las series oficiales del Índice de Salarios parten de una base común igual a 100 que refleja únicamente variaciones acumuladas y omite las diferencias de nivel entre segmentos, se reescalaron las series reales desagregadas utilizando la estructura salarial relativa del cuarto trimestre de 2016 obtenida de la EPH. Para ello, se calculó el ingreso promedio ponderado de la ocupación principal (`P21`, ponderador `PONDIIO`) de los asalariados (`CAT_OCUP == 3`) según condición de registro y ámbito (`PP04A` y `PP07H`), fijando al sector privado registrado en 100 en diciembre de 2016 ($\text{IS}^{\text{rel}}_{i,t} = \frac{\text{IS}^{\text{real}}_{i,t}}{\text{IS}^{\text{real}}_{i,\text{Dic-2016}}} \times \frac{\overline{W}^{\text{EPH}}_{i,\text{4T16}}}{\overline{W}^{\text{EPH}}_{\text{Priv.Reg},\text{4T16}}} \times 100$). De este modo, el gráfico permite observar simultáneamente la dinámica intertemporal del poder adquisitivo y la brecha estructural de ingresos entre categorías.
+---
+
+## 4.6 Evolución de la Pobreza Nacional (EPH - INDEC)
+
+```{r plot_pobreza}
+df_pobreza <- leer_input("pobreza.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+df_pobreza_plot <- df_pobreza %>%
+  filter(!is.na(poblacion_pobre_pct_total_continua)) %>%
+  mutate(
+    Pobreza_Pct = poblacion_pobre_pct_total_continua * 100,
+    Semestre = paste0(lubridate::year(indice_tiempo), ifelse(lubridate::month(indice_tiempo) <= 6, "-S1", "-S2"))
+  )
+
+plot_ly(
+  df_pobreza_plot,
+  x = ~indice_tiempo,
+  y = ~Pobreza_Pct,
+  customdata = ~Semestre,
+  type = "bar",
+  marker = list(color = "#0284c7"),
+  text = ~sprintf("%.1f%%", Pobreza_Pct),
+  textposition = "outside",
+  cliponaxis = FALSE,
+  textfont = list(size = 11, color = "#0f172a"),
+  hovertemplate = "<b>Semestre %{customdata}</b><br>Pobreza: %{y:.1f}%<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Evolución de la Pobreza a Nivel Nacional (EPH - INDEC)</b>", y = 0.97),
+    xaxis = list(title = "Semestre"),
+    yaxis = list(
+      title = "Población bajo línea de pobreza (%)",
+      ticksuffix = "%",
+      range = c(0, max(df_pobreza_plot$Pobreza_Pct, na.rm = TRUE) * 1.15)
+    )
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2020-01-01"),
+    fecha_fin = max(df_pobreza_plot$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "semestral",
+    tiene_leyenda = FALSE,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Incidencia de la Pobreza y la Indigencia en 31 aglomerados urbanos (EPH Continua).  
+> **Nota metodológica:** Dato obtenido de la medición semestral de incidencia de la pobreza de la EPH Continua (31 aglomerados urbanos), calculado como el porcentaje de personas cuyos ingresos familiares totales resultan inferiores al valor de la Canasta Básica Total (CBT).
+
+---
+
+# 5. Consumo
+
+```{r procesamiento_consumo}
+df_supermercados <- leer_input("ventas_supermercados.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+df_centro_compras <- leer_input("ventas_centros_compras.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+valor_base_super <- first(df_supermercados$ventas_precios_constantes)
+
+df_supermercados <- df_supermercados %>%
+  mutate(
+    ventas_indice_base100 = (ventas_precios_constantes / valor_base_super) * 100,
+    variacion_interanual_ventas_precios_constantes = (ventas_precios_constantes / lag(ventas_precios_constantes, 12) - 1) * 100,
+    porcentaje_efectivo = (efectivo / ventas_totales_medio_pago) * 100,
+    porcentaje_tarjetas_debito = (tarjetas_debito / ventas_totales_medio_pago) * 100,
+    porcentaje_tarjetas_credito = (tarjetas_credito / ventas_totales_medio_pago) * 100,
+    porcentaje_otros_medios = (otros_medios / ventas_totales_medio_pago) * 100
+  )
+
+ts_super <- ts(df_supermercados$ventas_indice_base100,
+               start = c(lubridate::year(min(df_supermercados$indice_tiempo)), lubridate::month(min(df_supermercados$indice_tiempo))),
+               frequency = 12)
+decomp_super <- decompose(ts_super, type = "additive")
+df_supermercados$tendencia_desestacionalizada <- as.numeric(decomp_super$trend)
+```
+
+## 5.1 Ventas en Supermercados a Precios Constantes
+
+```{r plot_supermercados_serie}
+plot_ly(df_supermercados, x = ~indice_tiempo) %>%
+  add_trace(
+    y = ~ventas_indice_base100,
+    name = "Ventas Originales (Base Ene-2017 = 100)",
+    type = "scatter", mode = "lines",
+    line = list(color = "#1e3a8a", width = 2)
+  ) %>%
+  add_trace(
+    y = ~tendencia_desestacionalizada,
+    name = "Tendencia Desestacionalizada",
+    type = "scatter", mode = "lines",
+    line = list(color = "#dc2626", width = 3.5)
+  ) %>%
+  layout(
+    title = list(text = "<b>Ventas en Supermercados: Serie Original vs. Tendencia Desestacionalizada</b>", y = 0.98),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Índice (Ene-2017 = 100)"),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_supermercados$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Encuesta de Supermercados (ventas totales a precios constantes).  
+> **Nota metodológica:** Datos obtenidos reescalando las ventas totales a precios constantes a un índice Base Enero 2017 = 100 $\left(\frac{\text{Ventas}_t}{\text{Ventas}_{\text{Ene-2017}}} \times 100\right)$. La línea roja corresponde al componente tendencia-ciclo extraído mediante descomposición estacional aditiva (media móvil centrada de 12 meses).
+
+---
+
+```{r plot_supermercados_ia}
+df_super_ia <- df_supermercados %>% filter(!is.na(variacion_interanual_ventas_precios_constantes))
+
+plot_ly(
+  df_super_ia,
+  x = ~indice_tiempo,
+  y = ~variacion_interanual_ventas_precios_constantes,
+  type = "bar",
+  marker = list(color = ifelse(df_super_ia$variacion_interanual_ventas_precios_constantes >= 0, "#2a9d8f", "#e63946")),
+  hovertemplate = "<b>%{x|%Y-%m}</b><br>Var. Interanual: %{y:+.1f}%<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Variación Interanual de Ventas en Supermercados a Precios Constantes (%)</b>", y = 0.97),
+    xaxis = list(title = "Mes"),
+    yaxis = list(title = "Variación Interanual (%)", ticksuffix = "%"),
+    shapes = list(linea_cero())
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_super_ia$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = FALSE,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:**  Elaboración propia a partir de INDEC — Encuesta de Supermercados (ventas totales a precios constantes).  
+> **Nota metodológica:** Dato obtenido calculando la variación porcentual interanual de las ventas mensuales a precios constantes respecto del mismo mes del año anterior: $\left(\frac{\text{Ventas}_t}{\text{Ventas}_{t-12}} - 1\right) \times 100$.
+
+---
+
+## 5.2 Participación por Medio de Pago en Supermercados
+
+```{r plot_super_medios_pago}
+df_mp_long <- df_supermercados %>%
+  filter(!is.na(porcentaje_efectivo)) %>%
+  select(indice_tiempo, porcentaje_efectivo, porcentaje_tarjetas_debito, porcentaje_tarjetas_credito, porcentaje_otros_medios) %>%
+  pivot_longer(-indice_tiempo, names_to = "Medio", values_to = "Porcentaje") %>%
+  mutate(
+    Medio = recode(
+      Medio,
+      "porcentaje_efectivo" = "Efectivo",
+      "porcentaje_tarjetas_debito" = "Tarjetas de Débito",
+      "porcentaje_tarjetas_credito" = "Tarjetas de Crédito",
+      "porcentaje_otros_medios" = "Otros Medios (Billeteras, etc.)"
+    )
+  )
+
+plot_ly(
+  df_mp_long,
+  x = ~indice_tiempo,
+  y = ~Porcentaje,
+  color = ~Medio,
+  type = "bar",
+  hovertemplate = "<b>%{x|%Y-%m}</b><br>%{fullData.name}: %{y:.1f}%<extra></extra>"
+) %>%
+  layout(
+    barmode = "stack",
+    title = list(text = "<b>Evolución Mensual de Ventas en Supermercados por Medio de Pago (%)</b>", y = 0.98),
+    xaxis = list(title = "Mes"),
+    yaxis = list(title = "Participación (%)", ticksuffix = "%", range = c(0, 100))
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_mp_long$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de INDEC — Encuesta de Supermercados (ventas a precios corrientes discriminadas por medio de pago).  
+> **Nota metodológica:** Datos obtenidos dividiendo la facturación mensual a precios corrientes de cada medio de pago (efectivo, débito, crédito y otros medios) sobre el total de ventas por medio de pago: $\left(\frac{\text{Monto\_medio}}{\text{Ventas\_totales}}\right) \times 100$.
+
+---
+
+# 6. Sector Externo
+
+```{r carga_sector_externo}
+df_tc_nominal <- leer_input("df_tc_nominal_data.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo)) %>% arrange(indice_tiempo)
+df_tc_real    <- leer_input("df_tc_real_data.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo)) %>% arrange(indice_tiempo)
+df_bp         <- leer_input("df_bp_data.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo)) %>% arrange(indice_tiempo)
+df_turismo    <- leer_input("df_turismo_data.csv")
+df_servicios  <- leer_input("df_servicios_data.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo)) %>% arrange(indice_tiempo)
+df_ica        <- leer_input("df_ica_data.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo)) %>% arrange(indice_tiempo)
+df_liquid_agro <- leer_input("df_liquid_agro_data.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo)) %>% arrange(indice_tiempo)
+df_rrii_pasivos <- leer_input("df_rrii_pasivos_data.csv") %>% mutate(indice_tiempo = as.Date(indice_tiempo)) %>% arrange(indice_tiempo)
+```
+
+## 6.1 Tipo de Cambio Nominal de Referencia (Com. "A" 3500)
+
+```{r plot_tc_nominal}
+df_tc_plot <- df_tc_nominal %>% filter(!is.na(dolar_referencia_com_3500))
+
+plot_ly(
+  df_tc_plot,
+  x = ~indice_tiempo,
+  y = ~dolar_referencia_com_3500,
+  type = "scatter",
+  mode = "lines",
+  line = list(color = "#1e3a8a", width = 2.2),
+  hovertemplate = "<b>%{x|%Y-%m-%d}</b><br>TC Ref. 3500: $%{y:,.2f}<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Evolución del Tipo de Cambio Nominal de Referencia (Com. 'A' 3500)</b>", y = 0.97),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Pesos por USD ($)", tickformat = ",.0f")
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_tc_plot$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "diaria",
+    tiene_leyenda = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir del Banco Central de la República Argentina (BCRA) — Tipo de Cambio de Referencia Comunicación "A" 3500 y Ministerio de Economía (`datos.gob.ar`).
+> **Nota metodológica:** Dato obtenido de la serie diaria del Tipo de Cambio de Referencia Comunicación "A" 3500 publicada por el BCRA, expresado en pesos argentinos ($) por dólar estadounidense (USD).
+
+---
+
+## 6.2 Balanza de Pagos
+
+```{r plot_balanza_pagos}
+df_bp_filtrado <- df_bp %>%
+  select(indice_tiempo, total_cuenta_corriente, total_cuenta_capital, total_cuenta_financiera, activos_reserva, errores_omisiones_netos) %>%
+  mutate(
+    endeudamiento_neto = total_cuenta_financiera - errores_omisiones_netos,
+    Trimestre = paste0(lubridate::year(indice_tiempo), "-T", lubridate::quarter(indice_tiempo))
+  )
+
+plot_ly(df_bp_filtrado, x = ~indice_tiempo, customdata = ~Trimestre) %>%
+  add_trace(y = ~total_cuenta_corriente, name = "Cuenta Corriente", type = "bar", marker = list(color = "#1f77b4")) %>%
+  add_trace(y = ~total_cuenta_capital, name = "Cuenta Capital", type = "bar", marker = list(color = "#ff7f0e")) %>%
+  add_trace(y = ~total_cuenta_financiera, name = "Cuenta Financiera", type = "bar", marker = list(color = "#2ca02c")) %>%
+  add_trace(
+    y = ~endeudamiento_neto,
+    name = "Endeudamiento Neto (-)/Desendeudamiento (+)",
+    type = "scatter", mode = "lines+markers",
+    line = list(color = "#d62728", width = 2.5),
+    marker = list(size = 6, color = "#d62728")
+  ) %>%
+  layout(
+    barmode = "group",
+    bargap = 0.22,
+    title = list(text = "<b>Balanza de Pagos Argentina (Millones de USD)</b>", y = 0.98),
+    xaxis = list(title = "Trimestre"),
+    yaxis = list(title = "Millones de USD", tickformat = ",.0f"),
+    hovermode = "x unified",
+    shapes = list(linea_cero())
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_bp_filtrado$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "trimestral",
+    tiene_leyenda = TRUE,
+    altura = 560,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir del INDEC — Balanza de Pagos, Posición de Inversión Internacional y Deuda Externa (Manual MBP6).  
+> **Nota metodológica:** Datos obtenidos de los saldos trimestrales de la Balanza de Pagos (MBP6) en millones de USD. El indicador de endeudamiento neto se calcula restando los errores y omisiones netos al saldo de la Cuenta Financiera ($\text{Cuenta Financiera} - \text{Errores y Omisiones}$).
+
+---
+
+## 6.3 Liquidaciones de Divisas del Agro (Oleaginosas y Cereales)
+
+```{r plot_liquidaciones_agro_mensual}
+df_agro_mensual <- df_liquid_agro %>% filter(!is.na(acum_mensual))
+
+plot_ly(
+  df_agro_mensual,
+  x = ~indice_tiempo,
+  y = ~acum_mensual,
+  type = "bar",
+  marker = list(color = "#2e9d62"),
+  hovertemplate = "<b>%{x|%Y-%m}</b><br>Liquidación: %{y:,.0f} M USD<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Liquidaciones Mensuales de Divisas del Agro (Oleaginosas y Cereales)</b>", y = 0.97),
+    xaxis = list(title = "Mes"),
+    yaxis = list(title = "Millones de USD", tickformat = ",.0f")
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_agro_mensual$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de la Cámara de la Industria Aceitera de la República Argentina (CIARA) y Centro de Exportadores de Cereales (CEC) vía `datos.gob.ar`.  
+> **Nota metodológica:** Dato obtenido directamente del reporte mensual acumulado de liquidación de divisas de exportadores de cereales y oleaginosas (CIARA-CEC), expresado en millones de dólares estadounidenses (USD).
+
+---
+
+```{r plot_liquidaciones_agro_anual}
+df_agro_anual <- df_liquid_agro %>%
+  filter(!is.na(acum_mensual)) %>%
+  group_by(Anio = lubridate::year(indice_tiempo)) %>%
+  summarise(Total_Anual = sum(acum_mensual, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Fecha_Anio = as.Date(paste0(Anio, "-01-01")))
+
+plot_ly(
+  df_agro_anual,
+  x = ~Fecha_Anio,
+  y = ~Total_Anual,
+  customdata = ~Anio,
+  type = "bar",
+  marker = list(color = "#1b5e3a"),
+  text = ~sprintf("%s M", format(round(Total_Anual), big.mark = ",")),
+  textposition = "outside",
+  cliponaxis = FALSE,
+  textfont = list(size = 10, color = "#0f172a"),
+  hovertemplate = "<b>Año %{customdata}</b><br>Total Anual: %{y:,.0f} M USD<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Liquidación Anual Acumulada de Divisas del Agro (Millones de USD)</b>", y = 0.97),
+    xaxis = list(title = "Año"),
+    yaxis = list(
+      title = "Millones de USD",
+      tickformat = ",.0f",
+      range = c(0, max(df_agro_anual$Total_Anual, na.rm = TRUE) * 1.15)
+    )
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2010-01-01"),
+    fecha_fin = max(df_agro_anual$Fecha_Anio, na.rm = TRUE),
+    formato_tick = "%Y",
+    frecuencia = "anual",
+    tiene_leyenda = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de  CIARA - CEC y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Dato obtenido sumando por año calendario los montos mensuales liquidados por el complejo agroexportador (CIARA-CEC) en millones de USD. El último año muestra el acumulado parcial hasta el último mes disponible.
+
+---
+
+## 6.4 RRII del BCRA
+
+```{r plot_reservas_bcra}
+df_rrii_mensual <- df_rrii_pasivos %>%
+  filter(!is.na(reservas_internacionales_dolares)) %>%
+  group_by(Anio = lubridate::year(indice_tiempo), Mes_Num = lubridate::month(indice_tiempo)) %>%
+  summarise(
+    indice_tiempo = max(indice_tiempo),
+    Reservas_USD = last(reservas_internacionales_dolares),
+    .groups = "drop"
+  ) %>%
+  arrange(indice_tiempo)
+
+plot_ly(
+  df_rrii_mensual,
+  x = ~indice_tiempo,
+  y = ~Reservas_USD,
+  type = "bar",
+  marker = list(color = "#eab308"),
+  hovertemplate = "<b>%{x|%Y-%m}</b><br>RRII Fin de Mes: %{y:,.0f} M USD<extra></extra>"
+) %>%
+  layout(
+    title = list(text = "<b>Reservas Internacionales del BCRA (Valores Fin de Mes)</b>", y = 0.97),
+    xaxis = list(title = "Mes"),
+    yaxis = list(title = "Millones de USD", tickformat = ",.0f")
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_rrii_mensual$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir del Banco Central de la República Argentina (BCRA) — Resumen de Variables Financieras y Ministerio de Economía (`datos.gob.ar`).  
+> **Nota metodológica:** Dato obtenido seleccionando el último valor hábil registrado al cierre de cada mes de la serie diaria de Reservas Internacionales brutas del BCRA, expresado en millones de USD.
+
+---
+
+# 7. Deuda Pública Bruta
+
+## 7.1 Composición de la Deuda Pública Bruta por Moneda
+
+```{r plot_deuda_moneda}
+df_deuda_unificada <- leer_input("deuda_bruta_unificada_cleaned.csv")
+
+if (!is.null(df_deuda_unificada) && nrow(df_deuda_unificada) > 0) {
+  df_deuda_unificada <- df_deuda_unificada %>%
+    mutate(indice_tiempo = as.Date(fecha))
+  
+  totales_moneda <- df_deuda_unificada %>%
+    group_by(moneda_del_prestamo) %>%
+    summarise(saldo = sum(saldo_en_dólares, na.rm = TRUE), .groups = "drop")
+  
+  deuda_global <- sum(totales_moneda$saldo, na.rm = TRUE)
+  monedas_ppales <- totales_moneda %>%
+    filter(saldo / deuda_global >= 0.01) %>%
+    pull(moneda_del_prestamo)
+  
+  df_deuda_moneda <- df_deuda_unificada %>%
+    mutate(
+      moneda_agrupada = ifelse(moneda_del_prestamo %in% monedas_ppales, moneda_del_prestamo, "Otras Monedas"),
+      Trimestre = paste0(lubridate::year(indice_tiempo), "-T", lubridate::quarter(indice_tiempo))
+    ) %>%
+    group_by(indice_tiempo, Trimestre, moneda_agrupada) %>%
+    summarise(Deuda_M_USD = sum(saldo_en_dólares, na.rm = TRUE) / 1e6, .groups = "drop") %>%
+    arrange(indice_tiempo)
+  
+  plot_ly(
+    df_deuda_moneda,
+    x = ~indice_tiempo,
+    y = ~Deuda_M_USD,
+    color = ~moneda_agrupada,
+    customdata = ~Trimestre,
+    type = "bar",
+    hovertemplate = "<b>%{customdata}</b><br>Moneda %{fullData.name}: %{y:,.0f} M USD<extra></extra>"
+  ) %>%
+    layout(
+      barmode = "stack",
+      title = list(text = "<b>Composición de la Deuda Pública Bruta por Moneda (Millones de USD)</b>", y = 0.98),
+      xaxis = list(title = "Trimestre"),
+      yaxis = list(title = "Millones de USD", tickformat = ",.0f")
+    ) %>%
+    aplicar_filtro_fechas(
+      fecha_inicio = min(df_deuda_moneda$indice_tiempo, na.rm = TRUE),
+      fecha_fin = max(df_deuda_moneda$indice_tiempo, na.rm = TRUE),
+      formato_tick = "%Y-%m",
+      frecuencia = "trimestral",
+      tiene_leyenda = TRUE,
+      altura = 560,
+      permitir_log = FALSE
+    )
+}
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir de la Secretaría de Finanzas (Ministerio de Economía) — Base de Datos SIGADE (Saldo de Deuda en Situación de Pago Normal).  
+> **Nota metodológica:** Datos obtenidos agregando por trimestre y moneda de origen los saldos de deuda pública bruta en situación de pago normal (SIGADE) convertidos a millones de USD por tipo de cambio oficial mayorista de referencia, agrupando en "Otras Monedas" aquellas con participación inferior al 1% del total.
+
+---
+
+## 7.2 Deuda con Organismos Internacionales
+
+```{r plot_deuda_organismos}
+if (!is.null(df_deuda_unificada) && nrow(df_deuda_unificada) > 0) {
+  orgs_intl <- c("BCIE", "BIRF", "BID", "FONPLATA", "FIDA", "CAF", "OFID", "FMI", "BEI")
+  df_deuda_orgs <- df_deuda_unificada %>%
+    filter(clasificación_de_la_deuda %in% orgs_intl) %>%
+    mutate(Trimestre = paste0(lubridate::year(indice_tiempo), "-T", lubridate::quarter(indice_tiempo))) %>%
+    group_by(indice_tiempo, Trimestre, clasificación_de_la_deuda) %>%
+    summarise(Deuda_M_USD = sum(saldo_en_dólares, na.rm = TRUE) / 1e6, .groups = "drop") %>%
+    arrange(indice_tiempo)
+  
+  plot_ly(
+    df_deuda_orgs,
+    x = ~indice_tiempo,
+    y = ~Deuda_M_USD,
+    color = ~clasificación_de_la_deuda,
+    customdata = ~Trimestre,
+    type = "bar",
+    hovertemplate = "<b>%{customdata}</b><br>%{fullData.name}: %{y:,.0f} M USD<extra></extra>"
+  ) %>%
+    layout(
+      barmode = "stack",
+      title = list(text = "<b>Evolución de la Deuda con Organismos Internacionales (Millones de USD)</b>", y = 0.98),
+      xaxis = list(title = "Trimestre"),
+      yaxis = list(title = "Millones de USD", tickformat = ",.0f")
+    ) %>%
+    aplicar_filtro_fechas(
+      fecha_inicio = min(df_deuda_orgs$indice_tiempo, na.rm = TRUE),
+      fecha_fin = max(df_deuda_orgs$indice_tiempo, na.rm = TRUE),
+      formato_tick = "%Y-%m",
+      frecuencia = "trimestral",
+      tiene_leyenda = TRUE,
+      altura = 560,
+      permitir_log = FALSE
+    )
+}
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir Secretaría de Finanzas (Ministerio de Economía) — Base de Datos SIGADE.  
+> **Nota metodológica:** Datos obtenidos filtrando en la base SIGADE los pasivos con organismos multilaterales y bilaterales de crédito (FMI, BID, BIRF, CAF, FONPLATA, BCIE, FIDA, OFID, BEI) y sumando sus saldos trimestrales en millones de USD.
+
+---
+
+# 8. Tasas de Interés Locales
+
+```{r procesamiento_tasas}
+df_tasa_interes <- leer_input("tasa_interes_locales.csv")
+if ("Fecha" %in% names(df_tasa_interes)) {
+  df_tasa_interes <- df_tasa_interes %>% rename(indice_tiempo = Fecha)
+}
+
+df_tasa_interes <- df_tasa_interes %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  arrange(indice_tiempo)
+
+tasas_sel <- intersect(
+  c("tasas_interes_plazo_fijo_30_59_dias", "tasas_interes_badlar", "instr_bcra_tasa_politica_monetaria"),
+  names(df_tasa_interes)
+)
+
+df_tasas_sel <- df_tasa_interes %>%
+  select(indice_tiempo, all_of(tasas_sel))
+
+df_REM <- leer_input("df_REM.csv") %>%
+  mutate(indice_tiempo = as.Date(indice_tiempo)) %>%
+  select(indice_tiempo, any_of("rem_ipc_nac_var_ia_t_12"))
+
+df_tasas_reales <- df_tasas_sel %>%
+  inner_join(df_ipc_gral_region %>% select(indice_tiempo, IPC = ipc_ng_nacional), by = "indice_tiempo") %>%
+  inner_join(df_REM, by = "indice_tiempo") %>%
+  arrange(indice_tiempo) %>%
+  mutate(
+    Inflacion_Interanual = (IPC / lag(IPC, 12) - 1) * 100,
+    Tasa_Nominal_Decimal = tasas_interes_badlar / 100,
+    Inflacion_Decimal    = Inflacion_Interanual / 100
+  ) %>%
+  filter(!is.na(Inflacion_Decimal)) %>%
+  mutate(
+    Tasa_Real     = ((1 + Tasa_Nominal_Decimal) / (1 + Inflacion_Decimal) - 1) * 100,
+    Tasa_Real_REM = ((1 + Tasa_Nominal_Decimal) / (1 + rem_ipc_nac_var_ia_t_12) - 1) * 100,
+    Tasa_Real_Mixta = Tasa_Real
+  )
+
+n_obs_tasas <- nrow(df_tasas_reales)
+if (n_obs_tasas >= 12) {
+  idx_ult12 <- (n_obs_tasas - 11):n_obs_tasas
+  df_tasas_reales$Tasa_Real_Mixta[idx_ult12] <- df_tasas_reales$Tasa_Real_REM[idx_ult12]
+}
+```
+
+## 8.1 Tasas de Interés Nominales
+
+```{r plot_tasas_nominales}
+nombres_tasas <- c(
+  "tasas_interes_plazo_fijo_30_59_dias" = "Plazo Fijo Minorista (30-59 días)",
+  "tasas_interes_badlar" = "Tasa BADLAR (> $1M)",
+  "instr_bcra_tasa_politica_monetaria" = "Tasa Política Monetaria (BCRA)"
+)
+
+p_tnom <- plot_ly(df_tasas_sel, x = ~indice_tiempo)
+for (t_col in tasas_sel) {
+  p_tnom <- p_tnom %>%
+    add_trace(
+      y = df_tasas_sel[[t_col]],
+      name = nombres_tasas[[t_col]],
+      type = "scatter", mode = "lines",
+      line = list(width = 2.2)
+    )
+}
+
+p_tnom %>%
+  layout(
+    title = list(text = "<b>Evolución de Tasas de Interés Nominales (T.N.A. %)</b>", y = 0.98),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "T.N.A. (%)", ticksuffix = "%"),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = as.Date("2022-01-01"),
+    fecha_fin = max(df_tasas_sel$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** Elaboración propia a partir del Banco Central de la República Argentina (BCRA) — Principales Tasas de Interés y Ministerio de Economía (`datos.gob.ar`).
+> **Nota metodológica:** Datos obtenidos directamente de las series estadísticas del BCRA correspondientes a las Tasas Nominales Anuales (T.N.A. en %) de plazo fijo minorista (30-59 días), tasa BADLAR de bancos privados y tasa de política monetaria.
+
+---
+
+## 8.2 Tasa Real BADLAR: Realizada (IPC) vs. Ex-Ante (REM)
+
+```{r plot_tasas_reales}
+plot_ly(df_tasas_reales, x = ~indice_tiempo) %>%
+  add_trace(
+    y = ~Tasa_Real,
+    name = "Tasa Real Realizada (Ajuste IPC)",
+    type = "scatter", mode = "lines+markers",
+    line = list(color = "#d97706", width = 2.5),
+    marker = list(size = 5)
+  ) %>%
+  add_trace(
+    y = ~Tasa_Real_REM,
+    name = "Tasa Real Ex-Ante (Expectativas REM)",
+    type = "scatter", mode = "lines+markers",
+    line = list(color = "#7e22ce", width = 2.5, dash = "dot"),
+    marker = list(size = 5)
+  ) %>%
+  layout(
+    title = list(text = "<b>Tasas de Interés Reales BADLAR: Histórica (IPC) vs. Prospectiva (REM)</b>", y = 0.98),
+    xaxis = list(title = "Fecha"),
+    yaxis = list(title = "Tasa Real Anual (%)", ticksuffix = "%"),
+    shapes = list(linea_cero(color = "#dc2626", dash = "dash", width = 1.2)),
+    hovermode = "x unified"
+  ) %>%
+  aplicar_filtro_fechas(
+    fecha_inicio = min(df_tasas_reales$indice_tiempo, na.rm = TRUE),
+    fecha_fin = max(df_tasas_reales$indice_tiempo, na.rm = TRUE),
+    formato_tick = "%Y-%m",
+    frecuencia = "mensual",
+    tiene_leyenda = TRUE,
+    altura = 560,
+    permitir_log = FALSE
+  )
+```
+
+<div class="separador-nota"></div>
+
+> **Fuente:** laboración propia a partir del BCRA (Tasa BADLAR y Relevamiento de Expectativas de Mercado - REM) e INDEC (IPC Nacional).  
+> **Nota metodológica:** Datos obtenidos aplicando la ecuación exacta de Fisher: $r = \left[\frac{1 + i}{1 + \pi} - 1\right] \times 100$ sobre la tasa nominal BADLAR ($i$). La serie ex-post deflacta por la inflación interanual realizada del IPC Nacional, mientras que la serie ex-ante deflacta por la mediana de inflación esperada a 12 meses del REM-BCRA.
+
+---
+
+# 9. Exportación de Datasets Procesados a `Output/`
+
+Se exportan todas las tablas procesadas (incluyendo las series limpias de dotación de empleo público extraídas de `dotacion_empleo.xlsx`) a la subcarpeta `Output/`.
+
+```{r exportar_output}
+datasets_exportar <- list(
+  "pib_data.csv"                    = df_pib,
+  "emae_combinado_data.csv"         = df_emae_combinado,
+  "uci_data.csv"                    = df_uci,
+  "ipc_gral_region_data.csv"        = df_ipc_gral_region,
+  "ipc_rubro_region_data.csv"       = df_ipc_rubro_region,
+  "ipc_cat_region_data.csv"         = df_ipc_cat_region,
+  "sipim_gral_data.csv"             = df_sipim_gral,
+  "supermercados_data.csv"          = df_supermercados,
+  "centro_compras_data.csv"         = df_centro_compras,
+  "mercado_trabajo_data.csv"        = df_mercado_trabajo,
+  "insumo_mano_obra_data.csv"       = leer_input("insumo_mano_obra.csv"),
+  "empleo_data.csv"                 = df_empleo,
+  "trabajadores_privados_data.csv"  = leer_input("trabajadores_privados.csv"),
+  "asalariados_privados_data.csv"   = df_asalariados_privados,
+  "dotacion_empleo_data.csv"        = df_dotacion_empleo,
+  "dotacion_empleo_detalle_data.csv"= df_dotacion_detalle,
+  "remuneracion_neta_data.csv"      = leer_input("remuneracion_neta.csv"),
+  "RIPTE_data.csv"                  = leer_input("RIPTE.csv"),
+  "indice_salarios_data.csv"        = df_salarios_ipc,
+  "pobreza_data.csv"                = df_pobreza,
+  "distribucion_funcional_data.csv" = leer_input("distribucion_funcional.csv"),
+  "df_tc_nominal_data.csv"          = df_tc_nominal,
+  "df_tc_real_data.csv"             = df_tc_real,
+  "df_bp_data.csv"                  = df_bp_filtrado,
+  "df_turismo_data.csv"             = df_turismo,
+  "df_servicios_data.csv"           = df_servicios,
+  "df_ica_data.csv"                 = df_ica,
+  "df_liquid_agro_data.csv"         = df_liquid_agro,
+  "df_rrii_pasivos_data.csv"        = df_rrii_pasivos,
+  "tasas_interes_reales_data.csv"   = df_tasas_reales,
+  "deuda_bruta_unificada_data.csv"  = df_deuda_unificada
+)
+
+resumen_export <- purrr::imap_dfr(datasets_exportar, function(df_obj, nombre_csv) {
+  if (is.data.frame(df_obj) && nrow(df_obj) > 0) {
+    ruta_out <- file.path(output_dir, nombre_csv)
+    readr::write_csv(df_obj, ruta_out)
+    tibble(Archivo = nombre_csv, Filas = nrow(df_obj), Columnas = ncol(df_obj), Estado = "Exportado OK")
+  } else {
+    tibble(Archivo = nombre_csv, Filas = 0L, Columnas = 0L, Estado = "Omitido (sin datos)")
+  }
+})
+
+DT::datatable(resumen_export, caption = "Resumen de Archivos Exportados en Output/", options = list(pageLength = 15))
+```

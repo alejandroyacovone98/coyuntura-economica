@@ -1,0 +1,365 @@
+Fecha,Estructura_Organizativa,Dotacion_Total,Es_Imputado
+2022-07-01,Administración centralizada,57585,FALSE
+2022-08-01,Administración centralizada,57426,FALSE
+2022-09-01,Administración centralizada,57374,FALSE
+2022-10-01,Administración centralizada,56389,FALSE
+2022-11-01,Administración centralizada,56831,TRUE
+2022-12-01,Administración centralizada,57181,FALSE
+2023-01-01,Administración centralizada,54964,FALSE
+2023-02-01,Administración centralizada,55172,FALSE
+2023-03-01,Administración centralizada,55345,FALSE
+2023-04-01,Administración centralizada,55573,FALSE
+2023-05-01,Administración centralizada,55703,FALSE
+2023-06-01,Administración centralizada,55409,TRUE
+2023-07-01,Administración centralizada,55486,FALSE
+2023-08-01,Administración centralizada,55623,FALSE
+2023-09-01,Administración centralizada,54707,FALSE
+2023-10-01,Administración centralizada,55661,TRUE
+2023-11-01,Administración centralizada,55858,TRUE
+2023-12-01,Administración centralizada,54791,TRUE
+2024-01-01,Administración centralizada,50973,TRUE
+2024-02-01,Administración centralizada,50690,TRUE
+2024-03-01,Administración centralizada,49933,TRUE
+2024-04-01,Administración centralizada,46792,TRUE
+2024-05-01,Administración centralizada,45906,TRUE
+2024-06-01,Administración centralizada,45815,TRUE
+2024-07-01,Administración centralizada,44543,TRUE
+2024-08-01,Administración centralizada,44568,TRUE
+2024-09-01,Administración centralizada,43942,TRUE
+2024-10-01,Administración centralizada,43801,TRUE
+2024-11-01,Administración centralizada,43639,TRUE
+2024-12-01,Administración centralizada,43527,TRUE
+2025-01-01,Administración centralizada,44036,TRUE
+2025-02-01,Administración centralizada,43529,TRUE
+2025-03-01,Administración centralizada,41111,TRUE
+2025-04-01,Administración centralizada,41155,TRUE
+2025-05-01,Administración centralizada,40872,TRUE
+2025-06-01,Administración centralizada,40582,TRUE
+2025-07-01,Administración centralizada,40486,TRUE
+2025-08-01,Administración centralizada,47374,TRUE
+2025-09-01,Administración centralizada,46349,TRUE
+2025-10-01,Administración centralizada,39272,TRUE
+2025-11-01,Administración centralizada,39011,TRUE
+2025-12-01,Administración centralizada,38940,TRUE
+2026-01-01,Administración centralizada,39686,TRUE
+2026-02-01,Administración centralizada,39278,TRUE
+2026-03-01,Administración centralizada,38965,TRUE
+2026-04-01,Administración centralizada,38682,TRUE
+2026-05-01,Administración centralizada,38452,TRUE
+2026-06-01,Administración centralizada,38248,TRUE
+2026-07-01,Administración centralizada,38016,TRUE
+2026-08-01,Administración centralizada,37955,TRUE
+2026-09-01,Administración centralizada,37200,TRUE
+2026-10-01,Administración centralizada,37157,TRUE
+2022-07-01,Administración descentralizada,132134,FALSE
+2022-08-01,Administración descentralizada,132106,FALSE
+2022-09-01,Administración descentralizada,131984,FALSE
+2022-10-01,Administración descentralizada,131925,FALSE
+2022-11-01,Administración descentralizada,131974,TRUE
+2022-12-01,Administración descentralizada,132343,FALSE
+2023-01-01,Administración descentralizada,133171,FALSE
+2023-02-01,Administración descentralizada,133424,FALSE
+2023-03-01,Administración descentralizada,134150,FALSE
+2023-04-01,Administración descentralizada,135058,FALSE
+2023-05-01,Administración descentralizada,136049,FALSE
+2023-06-01,Administración descentralizada,136499,TRUE
+2023-07-01,Administración descentralizada,136539,FALSE
+2023-08-01,Administración descentralizada,136660,FALSE
+2023-09-01,Administración descentralizada,136710,FALSE
+2023-10-01,Administración descentralizada,136641,TRUE
+2023-11-01,Administración descentralizada,136763,TRUE
+2023-12-01,Administración descentralizada,136529,TRUE
+2024-01-01,Administración descentralizada,134626,TRUE
+2024-02-01,Administración descentralizada,133931,TRUE
+2024-03-01,Administración descentralizada,132711,TRUE
+2024-04-01,Administración descentralizada,129900,TRUE
+2024-05-01,Administración descentralizada,128245,TRUE
+2024-06-01,Administración descentralizada,127906,TRUE
+2024-07-01,Administración descentralizada,126707,TRUE
+2024-08-01,Administración descentralizada,126492,TRUE
+2024-09-01,Administración descentralizada,126219,TRUE
+2024-10-01,Administración descentralizada,125564,TRUE
+2024-11-01,Administración descentralizada,125049,TRUE
+2024-12-01,Administración descentralizada,124172,TRUE
+2025-01-01,Administración descentralizada,123276,TRUE
+2025-02-01,Administración descentralizada,122445,TRUE
+2025-03-01,Administración descentralizada,122032,TRUE
+2025-04-01,Administración descentralizada,121122,TRUE
+2025-05-01,Administración descentralizada,120721,TRUE
+2025-06-01,Administración descentralizada,120121,TRUE
+2025-07-01,Administración descentralizada,119107,TRUE
+2025-08-01,Administración descentralizada,110869,TRUE
+2025-09-01,Administración descentralizada,110373,TRUE
+2025-10-01,Administración descentralizada,116960,TRUE
+2025-11-01,Administración descentralizada,116571,TRUE
+2025-12-01,Administración descentralizada,116222,TRUE
+2026-01-01,Administración descentralizada,114709,TRUE
+2026-02-01,Administración descentralizada,114273,TRUE
+2026-03-01,Administración descentralizada,113907,TRUE
+2026-04-01,Administración descentralizada,113248,TRUE
+2026-05-01,Administración descentralizada,112103,TRUE
+2026-06-01,Administración descentralizada,111524,TRUE
+2026-07-01,Administración descentralizada,110819,TRUE
+2026-08-01,Administración descentralizada,109025,TRUE
+2026-09-01,Administración descentralizada,108726,TRUE
+2026-10-01,Administración descentralizada,108243,TRUE
+2022-07-01,Administración desconcentrada,25364,FALSE
+2022-08-01,Administración desconcentrada,25303,FALSE
+2022-09-01,Administración desconcentrada,25230,FALSE
+2022-10-01,Administración desconcentrada,25035,FALSE
+2022-11-01,Administración desconcentrada,24895,TRUE
+2022-12-01,Administración desconcentrada,24790,FALSE
+2023-01-01,Administración desconcentrada,24326,FALSE
+2023-02-01,Administración desconcentrada,24295,FALSE
+2023-03-01,Administración desconcentrada,24206,FALSE
+2023-04-01,Administración desconcentrada,24712,FALSE
+2023-05-01,Administración desconcentrada,24728,FALSE
+2023-06-01,Administración desconcentrada,24842,TRUE
+2023-07-01,Administración desconcentrada,24839,FALSE
+2023-08-01,Administración desconcentrada,24898,FALSE
+2023-09-01,Administración desconcentrada,25004,FALSE
+2023-10-01,Administración desconcentrada,24977,TRUE
+2023-11-01,Administración desconcentrada,24932,TRUE
+2023-12-01,Administración desconcentrada,24582,TRUE
+2024-01-01,Administración desconcentrada,23109,TRUE
+2024-02-01,Administración desconcentrada,23567,TRUE
+2024-03-01,Administración desconcentrada,24004,TRUE
+2024-04-01,Administración desconcentrada,24018,TRUE
+2024-05-01,Administración desconcentrada,23957,TRUE
+2024-06-01,Administración desconcentrada,23897,TRUE
+2024-07-01,Administración desconcentrada,23713,TRUE
+2024-08-01,Administración desconcentrada,23734,TRUE
+2024-09-01,Administración desconcentrada,23513,TRUE
+2024-10-01,Administración desconcentrada,23537,TRUE
+2024-11-01,Administración desconcentrada,23388,TRUE
+2024-12-01,Administración desconcentrada,23119,TRUE
+2025-01-01,Administración desconcentrada,22554,TRUE
+2025-02-01,Administración desconcentrada,22371,TRUE
+2025-03-01,Administración desconcentrada,22812,TRUE
+2025-04-01,Administración desconcentrada,22808,TRUE
+2025-05-01,Administración desconcentrada,22726,TRUE
+2025-06-01,Administración desconcentrada,22569,TRUE
+2025-07-01,Administración desconcentrada,22654,TRUE
+2025-08-01,Administración desconcentrada,22449,TRUE
+2025-09-01,Administración desconcentrada,22327,TRUE
+2025-10-01,Administración desconcentrada,22250,TRUE
+2025-11-01,Administración desconcentrada,22534,TRUE
+2025-12-01,Administración desconcentrada,21733,TRUE
+2026-01-01,Administración desconcentrada,21318,TRUE
+2026-02-01,Administración desconcentrada,20654,TRUE
+2026-03-01,Administración desconcentrada,21047,TRUE
+2026-04-01,Administración desconcentrada,21018,TRUE
+2026-05-01,Administración desconcentrada,21111,TRUE
+2026-06-01,Administración desconcentrada,21187,TRUE
+2026-07-01,Administración desconcentrada,21131,TRUE
+2026-08-01,Administración desconcentrada,21123,TRUE
+2026-09-01,Administración desconcentrada,21037,TRUE
+2026-10-01,Administración desconcentrada,20554,TRUE
+2022-07-01,Administración pública nacional,230592,FALSE
+2022-08-01,Administración pública nacional,230425,FALSE
+2022-09-01,Administración pública nacional,230199,FALSE
+2022-10-01,Administración pública nacional,228936,FALSE
+2022-11-01,Administración pública nacional,229300,TRUE
+2022-12-01,Administración pública nacional,229859,FALSE
+2023-01-01,Administración pública nacional,227951,FALSE
+2023-02-01,Administración pública nacional,228322,FALSE
+2023-03-01,Administración pública nacional,229218,FALSE
+2023-04-01,Administración pública nacional,230832,FALSE
+2023-05-01,Administración pública nacional,231955,FALSE
+2023-06-01,Administración pública nacional,232225,TRUE
+2023-07-01,Administración pública nacional,232299,FALSE
+2023-08-01,Administración pública nacional,232665,FALSE
+2023-09-01,Administración pública nacional,231920,FALSE
+2023-10-01,Administración pública nacional,232782,TRUE
+2023-11-01,Administración pública nacional,233098,TRUE
+2023-12-01,Administración pública nacional,231305,TRUE
+2024-01-01,Administración pública nacional,224005,TRUE
+2024-02-01,Administración pública nacional,223340,TRUE
+2024-03-01,Administración pública nacional,221796,TRUE
+2024-04-01,Administración pública nacional,215787,TRUE
+2024-05-01,Administración pública nacional,213227,TRUE
+2024-06-01,Administración pública nacional,212725,TRUE
+2024-07-01,Administración pública nacional,209760,TRUE
+2024-08-01,Administración pública nacional,209581,TRUE
+2024-09-01,Administración pública nacional,208544,TRUE
+2024-10-01,Administración pública nacional,207746,TRUE
+2024-11-01,Administración pública nacional,206884,TRUE
+2024-12-01,Administración pública nacional,205509,TRUE
+2025-01-01,Administración pública nacional,204359,TRUE
+2025-02-01,Administración pública nacional,202646,TRUE
+2025-03-01,Administración pública nacional,200294,TRUE
+2025-04-01,Administración pública nacional,199448,TRUE
+2025-05-01,Administración pública nacional,198672,TRUE
+2025-06-01,Administración pública nacional,197587,TRUE
+2025-07-01,Administración pública nacional,196481,TRUE
+2025-08-01,Administración pública nacional,194905,TRUE
+2025-09-01,Administración pública nacional,193215,TRUE
+2025-10-01,Administración pública nacional,192630,TRUE
+2025-11-01,Administración pública nacional,192219,TRUE
+2025-12-01,Administración pública nacional,190936,TRUE
+2026-01-01,Administración pública nacional,189693,TRUE
+2026-02-01,Administración pública nacional,188213,TRUE
+2026-03-01,Administración pública nacional,187853,TRUE
+2026-04-01,Administración pública nacional,186771,TRUE
+2026-05-01,Administración pública nacional,185489,TRUE
+2026-06-01,Administración pública nacional,184710,TRUE
+2026-07-01,Administración pública nacional,183582,TRUE
+2026-08-01,Administración pública nacional,181329,TRUE
+2026-09-01,Administración pública nacional,179396,TRUE
+2026-10-01,Administración pública nacional,178285,TRUE
+2022-07-01,Empresas y sociedades,111100,FALSE
+2022-08-01,Empresas y sociedades,111389,FALSE
+2022-09-01,Empresas y sociedades,111100,FALSE
+2022-10-01,Empresas y sociedades,111015,FALSE
+2022-11-01,Empresas y sociedades,110929,TRUE
+2022-12-01,Empresas y sociedades,111208,FALSE
+2023-01-01,Empresas y sociedades,111177,FALSE
+2023-02-01,Empresas y sociedades,111123,FALSE
+2023-03-01,Empresas y sociedades,111012,FALSE
+2023-04-01,Empresas y sociedades,110741,FALSE
+2023-05-01,Empresas y sociedades,110508,FALSE
+2023-06-01,Empresas y sociedades,110612,TRUE
+2023-07-01,Empresas y sociedades,110809,FALSE
+2023-08-01,Empresas y sociedades,110764,FALSE
+2023-09-01,Empresas y sociedades,110647,FALSE
+2023-10-01,Empresas y sociedades,110544,TRUE
+2023-11-01,Empresas y sociedades,110259,TRUE
+2023-12-01,Empresas y sociedades,110160,TRUE
+2024-01-01,Empresas y sociedades,109779,TRUE
+2024-02-01,Empresas y sociedades,109253,TRUE
+2024-03-01,Empresas y sociedades,108283,TRUE
+2024-04-01,Empresas y sociedades,106343,TRUE
+2024-05-01,Empresas y sociedades,102841,TRUE
+2024-06-01,Empresas y sociedades,101334,TRUE
+2024-07-01,Empresas y sociedades,100700,TRUE
+2024-08-01,Empresas y sociedades,100184,TRUE
+2024-09-01,Empresas y sociedades,98246,TRUE
+2024-10-01,Empresas y sociedades,97737,TRUE
+2024-11-01,Empresas y sociedades,97073,TRUE
+2024-12-01,Empresas y sociedades,96266,TRUE
+2025-01-01,Empresas y sociedades,95524,TRUE
+2025-02-01,Empresas y sociedades,94959,TRUE
+2025-03-01,Empresas y sociedades,94115,TRUE
+2025-04-01,Empresas y sociedades,93271,TRUE
+2025-05-01,Empresas y sociedades,92263,TRUE
+2025-06-01,Empresas y sociedades,91507,TRUE
+2025-07-01,Empresas y sociedades,91090,TRUE
+2025-08-01,Empresas y sociedades,90709,TRUE
+2025-09-01,Empresas y sociedades,90256,TRUE
+2025-10-01,Empresas y sociedades,89863,TRUE
+2025-11-01,Empresas y sociedades,89371,TRUE
+2025-12-01,Empresas y sociedades,89102,TRUE
+2026-01-01,Empresas y sociedades,89071,TRUE
+2026-02-01,Empresas y sociedades,88765,TRUE
+2026-03-01,Empresas y sociedades,88345,TRUE
+2026-04-01,Empresas y sociedades,87915,TRUE
+2026-05-01,Empresas y sociedades,87749,TRUE
+2026-06-01,Empresas y sociedades,87296,TRUE
+2026-07-01,Empresas y sociedades,86006,TRUE
+2026-08-01,Empresas y sociedades,85818,TRUE
+2026-09-01,Empresas y sociedades,85435,TRUE
+2026-10-01,Empresas y sociedades,84474,TRUE
+2022-07-01,Otros entes,15509,FALSE
+2022-08-01,Otros entes,15590,FALSE
+2022-09-01,Otros entes,15611,FALSE
+2022-10-01,Otros entes,15587,FALSE
+2022-11-01,Otros entes,15600,TRUE
+2022-12-01,Otros entes,15545,FALSE
+2023-01-01,Otros entes,15490,FALSE
+2023-02-01,Otros entes,15431,FALSE
+2023-03-01,Otros entes,15517,FALSE
+2023-04-01,Otros entes,15489,FALSE
+2023-05-01,Otros entes,15475,FALSE
+2023-06-01,Otros entes,15475,TRUE
+2023-07-01,Otros entes,15435,FALSE
+2023-08-01,Otros entes,15484,FALSE
+2023-09-01,Otros entes,15499,FALSE
+2023-10-01,Otros entes,15503,TRUE
+2023-11-01,Otros entes,15545,TRUE
+2023-12-01,Otros entes,15403,TRUE
+2024-01-01,Otros entes,15297,TRUE
+2024-02-01,Otros entes,15152,TRUE
+2024-03-01,Otros entes,15148,TRUE
+2024-04-01,Otros entes,15077,TRUE
+2024-05-01,Otros entes,15119,TRUE
+2024-06-01,Otros entes,15107,TRUE
+2024-07-01,Otros entes,14797,TRUE
+2024-08-01,Otros entes,14787,TRUE
+2024-09-01,Otros entes,14870,TRUE
+2024-10-01,Otros entes,14844,TRUE
+2024-11-01,Otros entes,14808,TRUE
+2024-12-01,Otros entes,14691,TRUE
+2025-01-01,Otros entes,14493,TRUE
+2025-02-01,Otros entes,14301,TRUE
+2025-03-01,Otros entes,14339,TRUE
+2025-04-01,Otros entes,14363,TRUE
+2025-05-01,Otros entes,14353,TRUE
+2025-06-01,Otros entes,14315,TRUE
+2025-07-01,Otros entes,14234,TRUE
+2025-08-01,Otros entes,14213,TRUE
+2025-09-01,Otros entes,14166,TRUE
+2025-10-01,Otros entes,14148,TRUE
+2025-11-01,Otros entes,14103,TRUE
+2025-12-01,Otros entes,14041,TRUE
+2026-01-01,Otros entes,13980,TRUE
+2026-02-01,Otros entes,14008,TRUE
+2026-03-01,Otros entes,13934,TRUE
+2026-04-01,Otros entes,13823,TRUE
+2026-05-01,Otros entes,13823,TRUE
+2026-06-01,Otros entes,13751,TRUE
+2026-07-01,Otros entes,13616,TRUE
+2026-08-01,Otros entes,13226,TRUE
+2026-09-01,Otros entes,12433,TRUE
+2026-10-01,Otros entes,12331,TRUE
+2022-07-01,Total,341692,FALSE
+2022-08-01,Total,341814,FALSE
+2022-09-01,Total,341299,FALSE
+2022-10-01,Total,339951,FALSE
+2022-11-01,Total,340229,TRUE
+2022-12-01,Total,341067,FALSE
+2023-01-01,Total,339128,FALSE
+2023-02-01,Total,339445,FALSE
+2023-03-01,Total,340230,FALSE
+2023-04-01,Total,341573,FALSE
+2023-05-01,Total,342463,FALSE
+2023-06-01,Total,342837,TRUE
+2023-07-01,Total,343108,FALSE
+2023-08-01,Total,343429,FALSE
+2023-09-01,Total,342567,FALSE
+2023-10-01,Total,343326,TRUE
+2023-11-01,Total,343357,TRUE
+2023-12-01,Total,341465,TRUE
+2024-01-01,Total,333784,TRUE
+2024-02-01,Total,332593,TRUE
+2024-03-01,Total,330079,TRUE
+2024-04-01,Total,322130,TRUE
+2024-05-01,Total,316068,TRUE
+2024-06-01,Total,314059,TRUE
+2024-07-01,Total,310460,TRUE
+2024-08-01,Total,309765,TRUE
+2024-09-01,Total,306790,TRUE
+2024-10-01,Total,305483,TRUE
+2024-11-01,Total,303957,TRUE
+2024-12-01,Total,301775,TRUE
+2025-01-01,Total,299883,TRUE
+2025-02-01,Total,297605,TRUE
+2025-03-01,Total,294409,TRUE
+2025-04-01,Total,292719,TRUE
+2025-05-01,Total,290935,TRUE
+2025-06-01,Total,289094,TRUE
+2025-07-01,Total,287571,TRUE
+2025-08-01,Total,285614,TRUE
+2025-09-01,Total,283471,TRUE
+2025-10-01,Total,282493,TRUE
+2025-11-01,Total,281590,TRUE
+2025-12-01,Total,280038,TRUE
+2026-01-01,Total,278764,TRUE
+2026-02-01,Total,276978,TRUE
+2026-03-01,Total,276198,TRUE
+2026-04-01,Total,274686,TRUE
+2026-05-01,Total,273238,TRUE
+2026-06-01,Total,272006,TRUE
+2026-07-01,Total,269588,TRUE
+2026-08-01,Total,267147,TRUE
+2026-09-01,Total,264831,TRUE
+2026-10-01,Total,262759,TRUE
