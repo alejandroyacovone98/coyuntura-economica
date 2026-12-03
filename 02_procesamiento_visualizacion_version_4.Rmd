@@ -13,6 +13,41 @@ output:
     highlight: tango
     code_folding: hide
 ---
+```{css, echo=FALSE}
+/* 1. Amplía el ancho total del documento para dar espacio a los gráficos */
+.main-container {
+  max-width: 95% !important;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 2. Achica el ancho del menú lateral (TOC) y reduce sus márgenes */
+#TOC {
+  max-width: 220px;
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
+/* 3. Hace más compactos los ítems y subítems desplegables */
+.tocify-item, .list-group-item {
+  padding: 4px 8px !important;
+}
+
+.tocify-subheader .tocify-item {
+  padding-left: 14px !important;
+  font-size: 11px;
+}
+
+/* 4. Asegura que el contenido principal aproveche el espacio liberado */
+@media (min-width: 768px) {
+  .col-md-9 {
+    width: 80% !important;
+  }
+  .col-md-3 {
+    width: 20% !important;
+  }
+}
+```
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(
@@ -422,7 +457,7 @@ aplicar_filtro_fechas <- function(p, fecha_inicio = NULL, fecha_fin = NULL,
       )
   }
 
-  # Reajuste dinámico del eje Y al cambiar la ventana temporal en el eje X
+# Reajuste dinámico del eje Y (soporta series simples y barras apiladas)
   js_autoscale_y <- "
   function(el, x) {
     function ajustarY(xRange) {
@@ -430,25 +465,49 @@ aplicar_filtro_fechas <- function(p, fecha_inicio = NULL, fecha_fin = NULL,
       if (el.layout.yaxis.type === 'log') return;
       var xMin = xRange ? new Date(xRange[0]).getTime() : -Infinity;
       var xMax = xRange ? new Date(xRange[1]).getTime() : Infinity;
+      var isStack = (el.layout.barmode === 'stack');
       var yMin = Infinity, yMax = -Infinity;
-      (el.data || []).forEach(function(tr) {
-        if (tr.visible === false || tr.visible === 'legendonly') return;
-        if (!tr.x || !tr.y) return;
-        for (var i = 0; i < tr.x.length; i++) {
-          var t = new Date(tr.x[i]).getTime();
-          var v = Number(tr.y[i]);
-          if (isFinite(t) && isFinite(v) && t >= xMin && t <= xMax) {
-            if (v < yMin) yMin = v;
-            if (v > yMax) yMax = v;
+
+      if (isStack) {
+        var sumByX = {};
+        (el.data || []).forEach(function(tr) {
+          if (tr.visible === false || tr.visible === 'legendonly') return;
+          if (!tr.x || !tr.y) return;
+          for (var i = 0; i < tr.x.length; i++) {
+            var t = new Date(tr.x[i]).getTime();
+            var v = Number(tr.y[i]);
+            if (isFinite(t) && isFinite(v) && t >= xMin && t <= xMax) {
+              sumByX[tr.x[i]] = (sumByX[tr.x[i]] || 0) + v;
+            }
           }
-        }
-      });
+        });
+        Object.keys(sumByX).forEach(function(k) {
+          var s = sumByX[k];
+          if (s < yMin) yMin = s;
+          if (s > yMax) yMax = s;
+        });
+        yMin = Math.min(0, yMin);
+      } else {
+        (el.data || []).forEach(function(tr) {
+          if (tr.visible === false || tr.visible === 'legendonly') return;
+          if (!tr.x || !tr.y) return;
+          for (var i = 0; i < tr.x.length; i++) {
+            var t = new Date(tr.x[i]).getTime();
+            var v = Number(tr.y[i]);
+            if (isFinite(t) && isFinite(v) && t >= xMin && t <= xMax) {
+              if (v < yMin) yMin = v;
+              if (v > yMax) yMax = v;
+            }
+          }
+        });
+      }
+
       if (isFinite(yMin) && isFinite(yMax)) {
-        var toZero = (el.layout.yaxis.rangemode === 'tozero');
+        var toZero = (el.layout.yaxis.rangemode === 'tozero') || isStack;
         if (toZero) yMin = Math.min(0, yMin);
         var span = Math.max(yMax - yMin, Math.abs(yMax) * 0.05, 0.01);
         var padLow = toZero ? 0 : span * 0.07;
-        var padHigh = span * 0.08;
+        var padHigh = isStack ? span * 0.02 : span * 0.08;
         Plotly.relayout(el, {'yaxis.range': [yMin - padLow, yMax + padHigh]});
       }
     }
@@ -2497,12 +2556,20 @@ df_mp_long <- df_supermercados %>%
   select(indice_tiempo, porcentaje_efectivo, porcentaje_tarjetas_debito, porcentaje_tarjetas_credito, porcentaje_otros_medios) %>%
   pivot_longer(-indice_tiempo, names_to = "Medio", values_to = "Porcentaje") %>%
   mutate(
-    Medio = recode(
+    Medio = factor(
       Medio,
-      "porcentaje_efectivo" = "Efectivo",
-      "porcentaje_tarjetas_debito" = "Tarjetas de Débito",
-      "porcentaje_tarjetas_credito" = "Tarjetas de Crédito",
-      "porcentaje_otros_medios" = "Otros Medios (Billeteras, etc.)"
+      levels = c(
+        "porcentaje_efectivo",
+        "porcentaje_tarjetas_debito",
+        "porcentaje_tarjetas_credito",
+        "porcentaje_otros_medios"
+      ),
+      labels = c(
+        "Efectivo",
+        "Tarjetas de Débito",
+        "Tarjetas de Crédito",
+        "Otros Medios (Billeteras, etc.)"
+      )
     )
   )
 
@@ -2511,6 +2578,12 @@ plot_ly(
   x = ~indice_tiempo,
   y = ~Porcentaje,
   color = ~Medio,
+  colors = c(
+    "Efectivo" = "#2a9d8f",
+    "Tarjetas de Débito" = "#0284c7",
+    "Tarjetas de Crédito" = "#1e3a8a",
+    "Otros Medios (Billeteras, etc.)" = "#f59e0b"
+  ),
   type = "bar",
   hovertemplate = "<b>%{x|%Y-%m}</b><br>%{fullData.name}: %{y:.1f}%<extra></extra>"
 ) %>%
@@ -2518,7 +2591,7 @@ plot_ly(
     barmode = "stack",
     title = list(text = "<b>Evolución Mensual de Ventas en Supermercados por Medio de Pago (%)</b>", y = 0.98),
     xaxis = list(title = "Mes"),
-    yaxis = list(title = "Participación (%)", ticksuffix = "%", range = c(0, 100))
+    yaxis = list(title = "Participación (%)", ticksuffix = "%", range = c(0, 102))
   ) %>%
   aplicar_filtro_fechas(
     fecha_inicio = as.Date("2022-01-01"),
